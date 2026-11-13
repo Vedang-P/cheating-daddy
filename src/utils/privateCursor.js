@@ -142,44 +142,10 @@
         // not running inside Electron
     }
 
-    // the element under a point, looking inside the components
-    function deepElementAt(x, y) {
-        let el = document.elementFromPoint(x, y);
-        while (el && el.shadowRoot) {
-            const inner = el.shadowRoot.elementFromPoint(x, y);
-            if (!inner || inner === el) break;
-            el = inner;
-        }
-        return el;
-    }
-
-    try {
-        // the mouse helper took the cursor out of the window (cursorShield.js)
-        window.require('electron').ipcRenderer.on('private-cursor-leave', () => {
-            inside = false;
-            cursor.style.display = 'none';
-        });
-    } catch {}
-
     window.privateCursor = {
         setEnabled(value) {
             enabled = !!value;
             apply();
-            try {
-                window.require('electron').ipcRenderer.invoke('cursor-shield-enabled', enabled);
-            } catch {}
-        },
-        // is (x, y) on a part of the window that drags it (the top bar), not on a button in it
-        dragRegionAt(x, y) {
-            let el = deepElementAt(x, y);
-            while (el) {
-                const style = getComputedStyle(el);
-                const region = style.getPropertyValue('-webkit-app-region') || style.webkitAppRegion || '';
-                if (region === 'no-drag') return false;
-                if (region === 'drag') return true;
-                el = el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
-            }
-            return false;
         },
         get state() {
             return { enabled, clickThrough, inside, shape, shown: cursor.style.display === 'block', hiding: sheet.cssRules.length > 0 };

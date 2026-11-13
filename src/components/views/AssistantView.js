@@ -737,7 +737,7 @@ export class AssistantView extends LitElement {
     _editTexts() {
         const l = this.liveInput || {};
         const q = this.answerQuestions?.[this.currentResponseIndex];
-        return { liveHeard: l.heard || '', liveSent: l.sent || '', questionEdit: q?.text || '' };
+        return { liveHeard: l.heard || '', questionEdit: q?.text || '' };
     }
 
     _syncEditBoxes() {
@@ -749,6 +749,11 @@ export class AssistantView extends LitElement {
             // a different answer is shown: the question box belongs to it now
             const owner = id === 'questionEdit' ? String(this.currentResponseIndex) : '';
             if (box === focused && box.dataset.owner === owner) continue;
+            // just corrected: keep showing the correction until the app has it (no flash of the old text), at most 30 s
+            if (box.dataset.pending && box.dataset.owner === owner) {
+                if (text !== box.dataset.pending && Date.now() - Number(box.dataset.pendingAt) < 30000) continue;
+                delete box.dataset.pending;
+            }
             if (box.dataset.text !== text || box.dataset.owner !== owner) {
                 box.value = text;
                 box.dataset.text = text;
@@ -780,7 +785,9 @@ export class AssistantView extends LitElement {
             box.blur();
             return;
         }
-        box.dataset.text = text; // shows the corrected text until the new one arrives
+        box.dataset.text = text;
+        box.dataset.pending = text; // shows the corrected text until the app reports it
+        box.dataset.pendingAt = String(Date.now());
         box.blur();
         const kind = box.dataset.kind;
         if (kind === 'question') this.onEditQuestion?.(this.currentResponseIndex, text);
@@ -858,17 +865,8 @@ export class AssistantView extends LitElement {
                 ${
                     l.sent
                         ? html`<div class="live-row">
-                              <span class="live-label">To ${l.backend || 'model'}${l.image ? ' [screenshot]' : ''}</span>
-                              <textarea
-                                  class="live-text live-edit"
-                                  id="liveSent"
-                                  rows="1"
-                                  spellcheck="false"
-                                  title="Correct the question and press Enter to ask it again (Esc cancels)"
-                                  data-kind="sent"
-                                  @keydown=${this._editKeydown}
-                                  @input=${this._autosize}
-                              ></textarea>
+                              <span class="live-label">To ${l.backend || 'model'}</span>
+                              <span class="live-text" id="liveSent">${l.image ? '[screenshot] ' : ''}${l.sent}</span>
                           </div>`
                         : ''
                 }

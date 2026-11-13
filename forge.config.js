@@ -5,7 +5,7 @@ module.exports = {
     packagerConfig: {
         // The Claude Code binary shipped with the SDK must be spawnable, so it cannot stay inside app.asar
         asar: { unpack: '**/@anthropic-ai/claude-agent-sdk-*/**' },
-        extraResource: ['./src/assets/SystemAudioDump', './src/assets/CursorShield.exe'],
+        extraResource: ['./src/assets/SystemAudioDump'],
         name: 'Cheating Daddy',
         icon: 'src/assets/logo',
         // use `security find-identity -v -p codesigning` to find your identity
