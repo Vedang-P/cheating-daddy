@@ -960,7 +960,11 @@ const REANSWER_MODES = {
 // (screenshots are remembered by their text only). Returns { text } or { cancelled: true }; failures are thrown.
 async function runTurn(userMessage, historyText, opts = {}) {
     const text = historyText.trim();
-    live('sent', text, { backend: BACKEND_LABELS[llmBackend], image: !!opts.image });
+    // Fixed now: closing the session resets the backend, and a late error must still name the one that was asked
+    const backendLabel = BACKEND_LABELS[llmBackend];
+    const gen = pipelineGen;
+    const sessionEnded = () => gen !== pipelineGen || !isLocalActive;
+    live('sent', text, { backend: backendLabel, image: !!opts.image });
     if (opts.image) sendToRenderer('update-status', 'Analyzing image...');
     else if (opts.status) sendToRenderer('update-status', opts.status);
 
@@ -988,6 +992,9 @@ async function runTurn(userMessage, historyText, opts = {}) {
                 { forceBackup: !!opts.forceBackup }
             );
 
+            // The session was ended or restarted while this answer was being written: it belongs to no session now
+            if (sessionEnded()) return { cancelled: true };
+
             if (fullText.trim()) {
                 localConversationHistory.push({ role: 'assistant', content: fullText.trim() });
                 turn.completed = true;
@@ -1000,6 +1007,11 @@ async function runTurn(userMessage, historyText, opts = {}) {
             maybeCompactHistory();
             return { text: fullText };
         } catch (error) {
+            // Ending the session stops the answer on purpose; that is not an error and nothing is shown
+            if (sessionEnded() || error.kind === 'closed') {
+                console.log('[LocalAI] Answer stopped because the session ended');
+                return { cancelled: true };
+            }
             const index = localConversationHistory.lastIndexOf(entry);
             if (error.cancelled) {
                 // Replaced by a newer answer: leave no trace of the question that was cut off
@@ -1007,8 +1019,8 @@ async function runTurn(userMessage, historyText, opts = {}) {
                 return { cancelled: true };
             }
             console.error('[LocalAI] Response error:', error);
-            live('error', BACKEND_LABELS[llmBackend] + ' error: ' + error.message);
-            sendToRenderer('update-status', BACKEND_LABELS[llmBackend] + ' error: ' + error.message);
+            live('error', backendLabel + ' error: ' + error.message);
+            sendToRenderer('update-status', backendLabel + ' error: ' + error.message);
             throw error;
         }
     })();

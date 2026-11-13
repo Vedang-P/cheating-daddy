@@ -631,6 +631,8 @@ export class CheatingDaddyApp extends LitElement {
     // ── Session start ──
 
     async handleStart() {
+        // a new session starts with a clean live strip: nothing from the last one (an old error, an old question) carries over
+        this._liveInput = { stage: 'idle', heard: '', sent: '', backend: '', image: false, error: '', notice: '' };
         const prefs = await cheatingDaddy.storage.getPreferences();
         const providerMode = prefs.providerMode === 'cloud' ? 'byok' : prefs.providerMode || 'byok';
 
