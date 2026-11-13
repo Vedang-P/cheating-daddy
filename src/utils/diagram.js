@@ -9,7 +9,7 @@ const { ipcMain } = require('electron');
 const { sendToRenderer } = require('./gemini');
 
 const DIAGRAM_MODEL = 'sonnet'; // Sonnet 5.5
-const DIAGRAM_EFFORT = 'medium';
+const DIAGRAM_EFFORT = 'low'; // with the short-thinking instruction: ~45-70 s per diagram (medium took ~2-3 min)
 const CONVERSATION_MAX_CHARS = 24000; // the newest part of the conversation that is sent
 const DIAGRAM_TIMEOUT_MS = 300000;
 const MAX_SVG_CHARS = 400000;
@@ -59,8 +59,8 @@ Style: clean, modern, industry standard
   - Component boxes 190 x 66, 15 px in from the zone's left edge, in rows at y = 140, 255, 370, 485, 600.
   - Arrows between columns run through the 115 px gaps; put each label at the middle of its arrow.
   - Legend box at (20, 735), 580 x 150. "Key design decisions" box at (1000, 725), 580 x 225.
-- No text may overlap anything or leave its box; keep component names to about 22 characters per line and use a
-  second <tspan> line rather than overflowing.
+- No text may overlap anything or leave its box: component names at most 22 characters, second lines at most 26
+  characters (shorten them rather than overflow), arrow labels at most 20 characters.
 
 Technical rules
 - Only these elements: svg, defs, style, marker, g, rect, circle, ellipse, line, polyline, polygon, path, text, tspan,
@@ -70,7 +70,11 @@ Technical rules
   well under 20 KB. No comments.
 - No scripts, no event handlers, no <image>, no <foreignObject>, no @import, no external fonts or links, no CSS
   animations.
-- Escape &, < and > in text as &amp;, &lt; and &gt;. The SVG must be valid XML.`;
+- Escape &, < and > in text as &amp;, &lt; and &gt;. The SVG must be valid XML.
+
+Speed matters: the candidate is in a live interview. Think only briefly (a few short lines): decide the components,
+which grid cell each goes in and the main arrows, then write the SVG straight away. Do not draft or check coordinates
+at length; the grid above already guarantees a clean layout.`;
 
 let chatPromise = null; // one Claude session, started on first use and kept for the rest of the app run
 let drawing = null; // the diagram being drawn right now

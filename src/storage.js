@@ -28,6 +28,7 @@ const DEFAULT_PREFERENCES = {
     selectedScreenshotInterval: '5',
     selectedImageQuality: 'medium',
     responseDetail: 'brief',
+    privateCursor: true, // hide the mouse cursor from screen sharing while it is over the app (see utils/privateCursor.js)
     whisperFast: true,
     opencodeFallbackModel: 'glm-5.3-flash',
     opencodeFallbackEffort: 'max',

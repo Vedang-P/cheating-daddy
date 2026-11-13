@@ -178,6 +178,7 @@ export class CustomizeView extends LitElement {
     static properties = {
         selectedProfile: { type: String },
         responseDetail: { type: String },
+        privateCursor: { type: Boolean },
         selectedLanguage: { type: String },
         selectedImageQuality: { type: String },
         layoutMode: { type: String },
@@ -200,6 +201,7 @@ export class CustomizeView extends LitElement {
         super();
         this.selectedProfile = 'interview';
         this.responseDetail = 'brief';
+        this.privateCursor = true;
         this.selectedLanguage = 'en-US';
         this.selectedImageQuality = 'medium';
         this.layoutMode = 'normal';
@@ -235,6 +237,7 @@ export class CustomizeView extends LitElement {
             this.customPrompt = prefs.customPrompt ?? '';
             this.theme = prefs.theme ?? 'dark';
             this.responseDetail = ['brief', 'balanced', 'detailed'].includes(prefs.responseDetail) ? prefs.responseDetail : 'brief';
+            this.privateCursor = prefs.privateCursor !== false;
             if (keybinds) {
                 this.keybinds = { ...this.getDefaultKeybinds(), ...keybinds };
             }
@@ -583,6 +586,37 @@ export class CustomizeView extends LitElement {
         await cheatingDaddy.storage.updatePreference('responseDetail', this.responseDetail);
     }
 
+    async handlePrivateCursorToggle(e) {
+        this.privateCursor = e.target.checked;
+        window.privateCursor?.setEnabled(this.privateCursor);
+        await cheatingDaddy.storage.updatePreference('privateCursor', this.privateCursor);
+    }
+
+    renderScreenShareSection() {
+        return html`
+            <section class="surface">
+                <div class="surface-title">Screen sharing</div>
+                <div class="form-grid">
+                    <div class="form-group">
+                        <label class="form-label" style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                            <input
+                                type="checkbox"
+                                id="privateCursorToggle"
+                                .checked=${this.privateCursor}
+                                @change=${this.handlePrivateCursorToggle}
+                            />
+                            Hide the mouse cursor from screen sharing
+                        </label>
+                        <div class="form-hint">
+                            While the cursor is over this window, the shared screen shows no cursor; you see your own cursor drawn inside the window.
+                            Outside the window your cursor is normal.
+                        </div>
+                    </div>
+                </div>
+            </section>
+        `;
+    }
+
     renderAnswerSection() {
         return html`
             <section class="surface">
@@ -750,8 +784,8 @@ export class CustomizeView extends LitElement {
             <div class="unified-page">
                 <div class="unified-wrap">
                     <div class="page-title">Settings</div>
-                    ${this.renderAnswerSection()} ${this.renderAudioSection()} ${this.renderLanguageSection()} ${this.renderAppearanceSection()}
-                    ${this.renderKeyboardSection()} ${this.renderPrivacySection()}
+                    ${this.renderAnswerSection()} ${this.renderScreenShareSection()} ${this.renderAudioSection()} ${this.renderLanguageSection()}
+                    ${this.renderAppearanceSection()} ${this.renderKeyboardSection()} ${this.renderPrivacySection()}
                 </div>
             </div>
         `;

@@ -313,27 +313,110 @@ export class AssistantView extends LitElement {
             height: 15px;
         }
 
-        .diagram-wrap {
-            overflow: auto;
-            cursor: zoom-in;
-            border-radius: var(--radius-sm);
+        /* a diagram fills the answer area; its own viewport scrolls, so its scrollbars are always on screen */
+        .response-container.diagram-mode {
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            padding: var(--space-xs) var(--space-sm);
         }
 
-        .diagram-wrap.full {
-            cursor: zoom-out;
+        .diagram-toolbar {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            padding: 0 0 var(--space-xs);
+            font-size: var(--font-size-xs);
+            color: var(--text-muted);
+        }
+
+        .response-container .diagram-toolbar button {
+            cursor: pointer;
+            background: var(--bg-elevated);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-sm);
+            color: var(--text-secondary);
+            font-size: var(--font-size-xs);
+            min-width: 24px;
+            height: 22px;
+            padding: 0 6px;
+        }
+
+        .response-container .diagram-toolbar button:hover {
+            color: var(--text-primary);
+            border-color: var(--text-muted);
+        }
+
+        .diagram-zoom-label {
+            min-width: 42px;
+            text-align: center;
+            font-family: var(--font-mono);
+        }
+
+        .diagram-help {
+            margin-left: auto;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .diagram-viewer {
+            position: relative;
+            flex: 1;
+            min-height: 0;
+            overflow: auto;
+            border-radius: var(--radius-sm);
+            background: var(--bg-surface);
+            overscroll-behavior: contain;
+        }
+
+        .response-container .diagram-viewer,
+        .response-container .diagram-viewer * {
+            cursor: zoom-in;
+            user-select: none;
+        }
+
+        .response-container .diagram-viewer.zoomed,
+        .response-container .diagram-viewer.zoomed * {
+            cursor: grab;
+        }
+
+        .response-container .diagram-viewer.panning,
+        .response-container .diagram-viewer.panning * {
+            cursor: grabbing;
+        }
+
+        .diagram-viewer::-webkit-scrollbar {
+            width: 12px;
+            height: 12px;
+        }
+
+        .diagram-viewer::-webkit-scrollbar-track {
+            background: var(--bg-elevated);
+        }
+
+        .diagram-viewer::-webkit-scrollbar-thumb {
+            background: #6b7280;
+            border-radius: 6px;
+            border: 2px solid var(--bg-elevated);
+        }
+
+        .diagram-viewer::-webkit-scrollbar-thumb:hover {
+            background: #9ca3af;
+        }
+
+        .diagram-viewer::-webkit-scrollbar-corner {
+            background: var(--bg-elevated);
         }
 
         .diagram-img {
             display: block;
-            width: 100%;
+            max-width: none;
             height: auto;
+            margin: 0 auto;
             background: #ffffff;
             border-radius: var(--radius-sm);
-        }
-
-        .diagram-wrap.full .diagram-img {
-            width: 1600px;
-            max-width: none;
+            -webkit-user-drag: none;
         }
 
         .diagram-status {
@@ -573,7 +656,14 @@ export class AssistantView extends LitElement {
         }
         // shown as an image: nothing inside the SVG can run, and it stays inside this (screen-share hidden) window
         const src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(diagram.svg)));
-        return `<div class="diagram-wrap" id="diagramWrap" title="Click to switch between fit-to-width and full size"><img class="diagram-img" id="diagramImg" alt="System design diagram" src="${src}"></div>`;
+        return `<div class="diagram-toolbar">
+                <button data-zoom="out" title="Zoom out">−</button>
+                <span class="diagram-zoom-label" id="diagramZoom">Fit</span>
+                <button data-zoom="in" title="Zoom in">+</button>
+                <button data-zoom="fit" title="Show the whole diagram">Fit</button>
+                <span class="diagram-help">Click a spot to zoom in there, click again to zoom out · drag to move · Ctrl+wheel to zoom</span>
+            </div>
+            <div class="diagram-viewer" id="diagramViewer"><img class="diagram-img" id="diagramImg" alt="System design diagram" draggable="false" src="${src}"></div>`;
     }
 
     // Going back through the conversation: shows what was asked for the answer on screen, and a way back to the newest
@@ -994,12 +1084,135 @@ export class AssistantView extends LitElement {
         this.shadowRoot.querySelector('#responseContainer')?.addEventListener('scroll', e => {
             if (e.target.scrollTop !== this._ourScrollTop) this._wantedScrollTop = e.target.scrollTop;
         });
-        // click a diagram: switch between fit-to-width and full size (scrollable)
-        this.shadowRoot.querySelector('#responseContainer')?.addEventListener('click', e => {
-            const wrap = e.target.closest?.('#diagramWrap');
-            if (wrap) wrap.classList.toggle('full');
-        });
+        this._setUpDiagramViewer(this.shadowRoot.querySelector('#responseContainer'));
         this.updateResponseContent();
+    }
+
+    // ── Diagram viewer: whole diagram fitted on screen; click a spot to zoom in there (click again to zoom out),
+    // drag to move, Ctrl+wheel to zoom at the cursor; its scrollbars stay on screen while zoomed ──
+
+    _diagramParts() {
+        const viewer = this.shadowRoot.querySelector('#diagramViewer');
+        const img = viewer?.querySelector('#diagramImg');
+        return viewer && img ? { viewer, img } : null;
+    }
+
+    _diagramView() {
+        this._diagramViews = this._diagramViews || {};
+        const key = this.currentResponseIndex;
+        if (!this._diagramViews[key]) this._diagramViews[key] = { scale: 1 }; // 1 = the whole diagram fits
+        return this._diagramViews[key];
+    }
+
+    // width at which the whole diagram fits the viewer, both ways
+    _diagramFitWidth(viewer, img) {
+        const ratio = (img.naturalWidth || 1600) / (img.naturalHeight || 1000);
+        return Math.max(60, Math.min(viewer.clientWidth, viewer.clientHeight * ratio) - 2);
+    }
+
+    // anchor: {x, y} in screen coordinates; that point of the diagram stays under it
+    _zoomDiagram(scale, anchor) {
+        const parts = this._diagramParts();
+        if (!parts) return;
+        const { viewer, img } = parts;
+        const view = this._diagramView();
+        const rect = viewer.getBoundingClientRect();
+        const ax = anchor ? anchor.x - rect.left : viewer.clientWidth / 2;
+        const ay = anchor ? anchor.y - rect.top : viewer.clientHeight / 2;
+        const fx = img.offsetWidth ? (viewer.scrollLeft + ax - img.offsetLeft) / img.offsetWidth : 0.5;
+        const fy = img.offsetHeight ? (viewer.scrollTop + ay - img.offsetTop) / img.offsetHeight : 0.5;
+        view.scale = Math.min(8, Math.max(1, scale));
+        img.style.width = `${Math.round(this._diagramFitWidth(viewer, img) * view.scale)}px`;
+        // vertically centred while it fits, top-aligned once it is larger than the viewer
+        img.style.marginTop = view.scale === 1 ? `${Math.max(0, (viewer.clientHeight - img.offsetHeight) / 2)}px` : '0';
+        viewer.classList.toggle('zoomed', view.scale > 1);
+        viewer.scrollLeft = Math.max(0, fx * img.offsetWidth + img.offsetLeft - ax);
+        viewer.scrollTop = Math.max(0, fy * img.offsetHeight + img.offsetTop - ay);
+        const label = this.shadowRoot.querySelector('#diagramZoom');
+        if (label) label.textContent = view.scale === 1 ? 'Fit' : `${Math.round(view.scale * 100)}%`;
+    }
+
+    // one click zooms far enough to read the small text comfortably
+    _clickZoomScale() {
+        const parts = this._diagramParts();
+        if (!parts) return 2.5;
+        const fit = this._diagramFitWidth(parts.viewer, parts.img);
+        return Math.max(2.5, ((parts.img.naturalWidth || 1600) * 1.25) / fit);
+    }
+
+    _setUpDiagramViewer(container) {
+        if (!container) return;
+        // toolbar buttons
+        container.addEventListener('click', e => {
+            const button = e.target.closest?.('[data-zoom]');
+            if (!button) return;
+            const scale = this._diagramView().scale;
+            if (button.dataset.zoom === 'in') this._zoomDiagram(scale * 1.5);
+            else if (button.dataset.zoom === 'out') this._zoomDiagram(scale / 1.5);
+            else this._zoomDiagram(1);
+        });
+        // click = zoom at that spot / back to fit; drag = move around
+        container.addEventListener('pointerdown', e => {
+            const viewer = e.target.closest?.('#diagramViewer');
+            if (!viewer || e.button !== 0) return;
+            // a press on a scrollbar is not a click on the diagram
+            const box = viewer.getBoundingClientRect();
+            if (e.clientX - box.left > viewer.clientWidth || e.clientY - box.top > viewer.clientHeight) return;
+            this._pan = { id: e.pointerId, x: e.clientX, y: e.clientY, left: viewer.scrollLeft, top: viewer.scrollTop, moved: false };
+            viewer.setPointerCapture(e.pointerId);
+            e.preventDefault();
+        });
+        container.addEventListener('pointermove', e => {
+            const pan = this._pan;
+            const viewer = this.shadowRoot.querySelector('#diagramViewer');
+            if (!pan || pan.id !== e.pointerId || !viewer) return;
+            const dx = e.clientX - pan.x;
+            const dy = e.clientY - pan.y;
+            if (!pan.moved && Math.hypot(dx, dy) > 4) {
+                pan.moved = true;
+                viewer.classList.add('panning');
+            }
+            if (pan.moved) {
+                viewer.scrollLeft = pan.left - dx;
+                viewer.scrollTop = pan.top - dy;
+            }
+        });
+        const endPan = e => {
+            const pan = this._pan;
+            if (!pan || pan.id !== e.pointerId) return;
+            this._pan = null;
+            this.shadowRoot.querySelector('#diagramViewer')?.classList.remove('panning');
+            if (!pan.moved && e.type === 'pointerup') {
+                if (this._diagramView().scale > 1) this._zoomDiagram(1);
+                else this._zoomDiagram(this._clickZoomScale(), { x: e.clientX, y: e.clientY });
+            }
+        };
+        container.addEventListener('pointerup', endPan);
+        container.addEventListener('pointercancel', endPan);
+        container.addEventListener(
+            'wheel',
+            e => {
+                if (!e.ctrlKey || !e.target.closest?.('#diagramViewer')) return;
+                e.preventDefault(); // zoom the diagram, not the whole window
+                this._zoomDiagram(this._diagramView().scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2), { x: e.clientX, y: e.clientY });
+            },
+            { passive: false }
+        );
+        // The viewer changed size (window resized, a header appeared above it): the fitted view is fitted again; a zoomed
+        // view stays exactly where it is, only the zoom % is recalculated
+        this._diagramResize = new ResizeObserver(() => {
+            const parts = this._diagramParts();
+            if (!parts) return;
+            const view = this._diagramView();
+            if (view.scale === 1) {
+                this._zoomDiagram(1);
+                return;
+            }
+            view.scale = Math.max(1, parts.img.offsetWidth / this._diagramFitWidth(parts.viewer, parts.img));
+            const label = this.shadowRoot.querySelector('#diagramZoom');
+            if (label) label.textContent = view.scale === 1 ? 'Fit' : `${Math.round(view.scale * 100)}%`;
+        });
+        this._diagramResize.observe(container);
     }
 
     updated(changedProperties) {
@@ -1051,7 +1264,15 @@ export class AssistantView extends LitElement {
             // really scrolled to (not where the clamp left them) and return there once the text is long enough again.
             if (this._wantedScrollTop === undefined) this._wantedScrollTop = container.scrollTop;
             container.style.scrollBehavior = 'auto'; // a smooth restore would visibly slide the text
+            container.classList.toggle('diagram-mode', diagram?.status === 'done');
             container.innerHTML = renderedResponse;
+            const img = container.querySelector('#diagramImg');
+            if (img) {
+                // lay the diagram out once its size is known (fitted, or the zoom it had before)
+                const layout = () => this._zoomDiagram(this._diagramView().scale);
+                if (img.complete && img.naturalWidth) requestAnimationFrame(layout);
+                else img.addEventListener('load', layout, { once: true });
+            }
             container.scrollTop = this._wantedScrollTop;
             container.style.scrollBehavior = '';
             // The scroll event this causes reports exactly this position; the scroll handler skips it (a real scroll never lands on it)
