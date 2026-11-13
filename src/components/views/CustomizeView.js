@@ -617,9 +617,9 @@ export class CustomizeView extends LitElement {
                     <div class="form-group">
                         <label class="form-label">Image Quality</label>
                         <select class="control" .value=${this.selectedImageQuality} @change=${this.handleImageQualitySelect}>
-                            <option value="high">High - up to 1920 px wide (sharpest, slowest)</option>
-                            <option value="medium">Medium - up to 1280 px wide</option>
-                            <option value="low">Low - up to 854 px wide (fastest)</option>
+                            <option value="high">High - up to 1920 px wide, JPEG 90% (~170 KB)</option>
+                            <option value="medium">Medium - up to 1920 px wide, JPEG 70% (~120 KB)</option>
+                            <option value="low">Low - up to 1920 px wide, JPEG 50% (~90 KB)</option>
                         </select>
                     </div>
                 </div>

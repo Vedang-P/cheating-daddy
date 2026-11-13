@@ -508,12 +508,13 @@ function setupWindowsLoopbackProcessing() {
     audioProcessor.connect(audioContext.destination);
 }
 
-// Screenshot quality levels: the widest the image may be (never enlarged) and its JPEG compression.
-// The labels in Settings show the same widths, so keep them in sync (CustomizeView.js).
+// Screenshot quality levels: JPEG compression only. Every level keeps the full capture width (up to 1920 px).
+// Measured: shrinking to 1280 px made the model misread small text (14-17 of 24 facts right vs 23 at full size),
+// while JPEG 90% vs 50% made almost no difference. The labels in Settings show these numbers (CustomizeView.js).
 const QUALITY_PRESETS = {
-    high: { maxWidth: 1920, jpeg: 0.85 },
-    medium: { maxWidth: 1280, jpeg: 0.7 },
-    low: { maxWidth: 854, jpeg: 0.5 },
+    high: { maxWidth: 1920, jpeg: 0.9 },
+    medium: { maxWidth: 1920, jpeg: 0.7 },
+    low: { maxWidth: 1920, jpeg: 0.5 },
 };
 
 function getQualityPreset(quality) {
