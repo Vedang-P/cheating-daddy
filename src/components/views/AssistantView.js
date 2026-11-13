@@ -719,11 +719,20 @@ export class AssistantView extends LitElement {
 
     firstUpdated() {
         super.firstUpdated();
+        this.shadowRoot.querySelector('#responseContainer')?.addEventListener('scroll', e => {
+            if (e.target.scrollTop !== this._ourScrollTop) this._wantedScrollTop = e.target.scrollTop;
+        });
         this.updateResponseContent();
     }
 
     updated(changedProperties) {
         super.updated(changedProperties);
+        // A different answer (previous/next, or a brand new one) starts at its top; only streaming into the same one keeps the position
+        const shown = `${this.currentResponseIndex}/${this.responses.length}`;
+        if (this._shownAnswer !== shown) {
+            this._shownAnswer = shown;
+            this._wantedScrollTop = 0;
+        }
         if (changedProperties.has('responses') || changedProperties.has('currentResponseIndex')) {
             this.updateResponseContent();
         }
@@ -748,7 +757,17 @@ export class AssistantView extends LitElement {
         if (container) {
             const currentResponse = this.getCurrentResponse();
             const renderedResponse = this.renderMarkdown(currentResponse);
+
+            // The whole answer is re-rendered on every streamed chunk. Put the reader back exactly where they were:
+            // if the new text is momentarily shorter the browser clamps the position, so remember where the reader
+            // really scrolled to (not where the clamp left them) and return there once the text is long enough again.
+            if (this._wantedScrollTop === undefined) this._wantedScrollTop = container.scrollTop;
+            container.style.scrollBehavior = 'auto'; // a smooth restore would visibly slide the text
             container.innerHTML = renderedResponse;
+            container.scrollTop = this._wantedScrollTop;
+            container.style.scrollBehavior = '';
+            // The scroll event this causes reports exactly this position; the scroll handler skips it (a real scroll never lands on it)
+            this._ourScrollTop = container.scrollTop;
             if (this.shouldAnimateResponse) {
                 this.dispatchEvent(new CustomEvent('response-animation-complete', { bubbles: true, composed: true }));
             }
