@@ -711,6 +711,11 @@ export class MainView extends LitElement {
         _showLocalHelp: { state: true },
         // Claude (subscription) state
         _claudePrefs: { state: true },
+        // OpenCode (API key) state
+        _opencodeKey: { state: true },
+        _opencodePrefs: { state: true },
+        _opencodeModels: { state: true },
+        _opencodeInfo: { state: true },
         _claudeCustom: { state: true },
         _claudeModels: { state: true },
         _claudeStatus: { state: true },
@@ -747,6 +752,16 @@ export class MainView extends LitElement {
         this._whisperModel = 'tiny.en';
         this._claudePrefs = { claudeModel: 'sonnet', claudeEffort: 'medium', claudeImageModel: 'haiku', claudeImageEffort: 'default' };
         this._claudeCustom = {};
+        this._opencodeKey = '';
+        this._opencodePrefs = {
+            opencodePlan: 'go',
+            opencodeModel: 'deepseek-v4.1-flash',
+            opencodeEffort: 'low',
+            opencodeImageModel: 'deepseek-v4.1-flash',
+            opencodeImageEffort: 'low',
+        };
+        this._opencodeModels = [];
+        this._opencodeInfo = { keyValid: null, error: '' };
         this._claudeModels = [];
         this._claudeStatus = null;
         this._claudeBusy = false;
@@ -798,7 +813,17 @@ export class MainView extends LitElement {
                 claudeImageEffort: prefs.claudeImageEffort || 'default',
             };
 
+            this._opencodeKey = creds.opencodeApiKey || '';
+            this._opencodePrefs = {
+                opencodePlan: prefs.opencodePlan || 'go',
+                opencodeModel: prefs.opencodeModel || 'deepseek-v4.1-flash',
+                opencodeEffort: prefs.opencodeEffort || 'low',
+                opencodeImageModel: prefs.opencodeImageModel || 'deepseek-v4.1-flash',
+                opencodeImageEffort: prefs.opencodeImageEffort || 'low',
+            };
+
             if (this._mode === 'claude') this._refreshClaudeStatus();
+            if (this._mode === 'opencode') this._loadOpencodeModels();
             this.requestUpdate();
         } catch (e) {
             console.error('Error loading MainView storage:', e);
@@ -942,7 +967,105 @@ export class MainView extends LitElement {
         this._keyError = false;
         await cheatingDaddy.storage.updatePreference('providerMode', mode);
         if (mode === 'claude') this._refreshClaudeStatus();
+        if (mode === 'opencode') this._loadOpencodeModels();
         this.requestUpdate();
+    }
+
+    // ── OpenCode (API key) ──
+
+    // Asks the main process for the models this key and plan can use (it also tells us if the key is rejected)
+    async _loadOpencodeModels() {
+        const requestKey = this._opencodeKey;
+        const requestPlan = this._opencodePrefs.opencodePlan;
+        try {
+            const result = await this._ipc.invoke('opencode-models', requestKey, requestPlan);
+            // Ignore an answer for a key or plan the user has already changed
+            if (requestKey !== this._opencodeKey || requestPlan !== this._opencodePrefs.opencodePlan) return;
+            this._opencodeModels = result.models || [];
+            this._opencodeInfo = { keyValid: result.keyValid, error: result.error || '' };
+        } catch (e) {
+            this._opencodeInfo = { keyValid: null, error: e.message };
+        }
+    }
+
+    async _saveOpencodeKey(val) {
+        this._opencodeKey = val.trim();
+        this._keyError = false;
+        this._opencodeInfo = { keyValid: null, error: '' };
+        try {
+            const creds = await cheatingDaddy.storage.getCredentials().catch(() => ({}));
+            await cheatingDaddy.storage.setCredentials({ ...creds, opencodeApiKey: this._opencodeKey });
+        } catch (e) {}
+        // Check the key shortly after the user stops typing
+        clearTimeout(this._opencodeKeyTimer);
+        this._opencodeKeyTimer = setTimeout(() => this._loadOpencodeModels(), 600);
+        this.requestUpdate();
+    }
+
+    async _saveOpencodePref(key, val) {
+        this._opencodePrefs = { ...this._opencodePrefs, [key]: val };
+        await cheatingDaddy.storage.updatePreference(key, val);
+    }
+
+    async _saveOpencodePlan(val) {
+        await this._saveOpencodePref('opencodePlan', val);
+        this._opencodeModels = [];
+        await this._loadOpencodeModels();
+        // Keep the chosen models usable on the new plan
+        const ids = this._opencodeModels.map(m => m.id);
+        for (const key of ['opencodeModel', 'opencodeImageModel']) {
+            if (ids.length && !ids.includes(this._opencodePrefs[key])) await this._saveOpencodeModelPref(key, ids[0]);
+        }
+    }
+
+    // Reasoning choices for the model picked under modelKey: model default, off, and the levels it lists
+    _opencodeReasoningOptions(modelKey) {
+        const model = this._opencodeModels.find(m => m.id === this._opencodePrefs[modelKey]);
+        if (!model) return [];
+        const options = [{ value: 'default', label: 'Model default' }];
+        if (model.reasoning.toggle || model.reasoning.efforts.length) options.push({ value: 'off', label: 'Off (fastest)' });
+        for (const level of model.reasoning.efforts) options.push({ value: level, label: level });
+        return options;
+    }
+
+    async _saveOpencodeModelPref(modelKey, val) {
+        const effortKey = modelKey === 'opencodeModel' ? 'opencodeEffort' : 'opencodeImageEffort';
+        await this._saveOpencodePref(modelKey, val);
+        // Drop a reasoning level the new model does not offer
+        const allowed = this._opencodeReasoningOptions(modelKey).map(o => o.value);
+        if (allowed.length && !allowed.includes(this._opencodePrefs[effortKey])) {
+            await this._saveOpencodePref(effortKey, allowed.includes('low') ? 'low' : 'default');
+        }
+    }
+
+    _renderOpencodeModelPicker(title, hint, modelKey, effortKey, imagesOnly) {
+        const current = this._opencodePrefs[modelKey];
+        let list = imagesOnly ? this._opencodeModels.filter(m => m.images) : this._opencodeModels;
+        // Always show the saved choice, even before the list has loaded or if it is not on this plan
+        if (!list.some(m => m.id === current)) list = [{ id: current, name: current, description: '', price: null }, ...list];
+        const chosen = list.find(m => m.id === current);
+        const reasoning = this._opencodeReasoningOptions(modelKey);
+        const price = chosen?.price?.input != null ? `$${chosen.price.input} in / $${chosen.price.output} out per 1M tokens` : '';
+        return html`
+            <div class="form-group">
+                <label class="form-label">${title} model</label>
+                <select .value=${current} @change=${e => this._saveOpencodeModelPref(modelKey, e.target.value)}>
+                    ${list.map(m => html`<option value=${m.id} ?selected=${current === m.id}>${m.name}</option>`)}
+                </select>
+                <div class="form-hint">${[chosen?.description, price].filter(Boolean).join(' · ')}</div>
+            </div>
+            ${
+                reasoning.length > 1
+                    ? html`<div class="form-group">
+                          <label class="form-label">${title} reasoning</label>
+                          <select .value=${this._opencodePrefs[effortKey]} @change=${e => this._saveOpencodePref(effortKey, e.target.value)}>
+                              ${reasoning.map(o => html`<option value=${o.value} ?selected=${this._opencodePrefs[effortKey] === o.value}>${o.label}</option>`)}
+                          </select>
+                          <div class="form-hint">${hint}</div>
+                      </div>`
+                    : ''
+            }
+        `;
     }
 
     // ── Claude (subscription) ──
@@ -1176,6 +1299,12 @@ export class MainView extends LitElement {
             if (!this._localLlmModel.trim()) {
                 return;
             }
+        } else if (this._mode === 'opencode') {
+            if (!this._opencodeKey) {
+                this._keyError = true;
+                this.requestUpdate();
+                return;
+            }
         } else if (this._mode === 'claude') {
             // The cached status may be missing or stale (for example after signing in from a terminal)
             if (!this._claudeStatus?.loggedIn) await this._refreshClaudeStatus();
@@ -1190,7 +1319,7 @@ export class MainView extends LitElement {
     }
 
     triggerApiKeyError() {
-        this._keyError = this._mode === 'byok';
+        this._keyError = this._mode === 'byok' || this._mode === 'opencode';
         if (this._mode === 'claude') this._refreshClaudeStatus();
         this.requestUpdate();
         setTimeout(() => {
@@ -1204,7 +1333,7 @@ export class MainView extends LitElement {
 
     _renderStartButton() {
         const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
-        const isDownloading = (this._mode === 'local' || this._mode === 'claude') && this.downloadProgress.active;
+        const isDownloading = (this._mode === 'local' || this._mode === 'claude' || this._mode === 'opencode') && this.downloadProgress.active;
         const percentage = this.downloadProgress.percentage;
         const hasPercentage = Number.isFinite(percentage);
 
@@ -1392,6 +1521,7 @@ export class MainView extends LitElement {
 
             <div class="mode-links">
                 <button class="mode-link" @click=${() => this._saveMode('claude')}>Use Claude subscription</button>
+                <button class="mode-link" @click=${() => this._saveMode('opencode')}>Use OpenCode API</button>
                 <button class="mode-link" @click=${() => this._saveMode('local')}>Use local AI</button>
             </div>
         `;
@@ -1466,8 +1596,37 @@ export class MainView extends LitElement {
 
             <div class="mode-links">
                 <button class="mode-link" @click=${() => this._saveMode('claude')}>Use Claude subscription</button>
+                <button class="mode-link" @click=${() => this._saveMode('opencode')}>Use OpenCode API</button>
                 <button class="mode-link" @click=${() => this._saveMode('byok')}>Use own API keys</button>
             </div>
+        `;
+    }
+
+    _renderTranscriptionSection() {
+        return html`
+            <details class="config-section">
+                <summary class="config-summary">
+                    <span class="config-summary-text">
+                        <span class="config-summary-title">Transcription</span>
+                        <span class="config-summary-description">Whisper speech-to-text model (runs locally)</span>
+                    </span>
+                    ${this._renderConfigChevron()}
+                </summary>
+                <div class="config-content">
+                    <div class="form-group">
+                        <div class="whisper-label-row">
+                            <label class="form-label">Whisper Model</label>
+                            ${this.whisperDownloading ? html`<div class="whisper-spinner"></div>` : ''}
+                        </div>
+                        <select .value=${this._whisperModel} @change=${e => this._saveWhisperModel(e.target.value)}>
+                            <option value="tiny.en" ?selected=${this._whisperModel === 'tiny.en'}>Tiny English (75 MB, fastest)</option>
+                            <option value="base.en" ?selected=${this._whisperModel === 'base.en'}>Base English (142 MB)</option>
+                            <option value="small.en" ?selected=${this._whisperModel === 'small.en'}>Small English (466 MB, most accurate)</option>
+                        </select>
+                        <div class="form-hint">${this.whisperDownloading ? 'Downloading model...' : 'Downloaded automatically on first use'}</div>
+                    </div>
+                </div>
+            </details>
         `;
     }
 
@@ -1521,7 +1680,10 @@ export class MainView extends LitElement {
                 <summary class="config-summary">
                     <span class="config-summary-text">
                         <span class="config-summary-title">Answers to speech and typed text</span>
-                        <span class="config-summary-description">${this._claudePrefs.claudeModel} · ${this._claudePrefs.claudeEffort === 'default' ? 'no thinking' : this._claudePrefs.claudeEffort + ' effort'}</span>
+                        <span class="config-summary-description"
+                            >${this._claudePrefs.claudeModel} ·
+                            ${this._claudePrefs.claudeEffort === 'default' ? 'no thinking' : this._claudePrefs.claudeEffort + ' effort'}</span
+                        >
                     </span>
                     ${this._renderConfigChevron()}
                 </summary>
@@ -1534,7 +1696,10 @@ export class MainView extends LitElement {
                 <summary class="config-summary">
                     <span class="config-summary-text">
                         <span class="config-summary-title">Answers to screenshots</span>
-                        <span class="config-summary-description">${this._claudePrefs.claudeImageModel} · ${this._claudePrefs.claudeImageEffort === 'default' ? 'no thinking' : this._claudePrefs.claudeImageEffort + ' effort'}</span>
+                        <span class="config-summary-description"
+                            >${this._claudePrefs.claudeImageModel} ·
+                            ${this._claudePrefs.claudeImageEffort === 'default' ? 'no thinking' : this._claudePrefs.claudeImageEffort + ' effort'}</span
+                        >
                     </span>
                     ${this._renderConfigChevron()}
                 </summary>
@@ -1543,34 +1708,94 @@ export class MainView extends LitElement {
                 </div>
             </details>
 
-            <details class="config-section">
+            ${this._renderTranscriptionSection()} ${this._renderStartButton()} ${this._renderDivider()}
+
+            <div class="mode-links">
+                <button class="mode-link" @click=${() => this._saveMode('byok')}>Use own API keys</button>
+                <button class="mode-link" @click=${() => this._saveMode('opencode')}>Use OpenCode API</button>
+                <button class="mode-link" @click=${() => this._saveMode('local')}>Use local AI</button>
+            </div>
+        `;
+    }
+
+    // ── OpenCode API mode ──
+
+    _renderOpencodeMode() {
+        const info = this._opencodeInfo;
+        let keyHint = 'Create a personal API key in the OpenCode Console.';
+        if (this._opencodeKey && info.keyValid === true) keyHint = `Key accepted. ${this._opencodeModels.length} model(s) available on this plan.`;
+        if (info.keyValid === false) keyHint = info.error;
+        else if (info.error) keyHint = info.error;
+
+        return html`
+            <details class="config-section" open>
                 <summary class="config-summary">
                     <span class="config-summary-text">
-                        <span class="config-summary-title">Transcription</span>
-                        <span class="config-summary-description">Whisper speech-to-text model (runs locally)</span>
+                        <span class="config-summary-title">OpenCode account</span>
+                        <span class="config-summary-description"
+                            >${this._opencodePrefs.opencodePlan === 'go' ? 'Go subscription' : 'Pay-as-you-go'}</span
+                        >
                     </span>
                     ${this._renderConfigChevron()}
                 </summary>
                 <div class="config-content">
                     <div class="form-group">
-                        <div class="whisper-label-row">
-                            <label class="form-label">Whisper Model</label>
-                            ${this.whisperDownloading ? html`<div class="whisper-spinner"></div>` : ''}
-                        </div>
-                        <select .value=${this._whisperModel} @change=${e => this._saveWhisperModel(e.target.value)}>
-                            <option value="tiny.en" ?selected=${this._whisperModel === 'tiny.en'}>Tiny English (75 MB, fastest)</option>
-                            <option value="base.en" ?selected=${this._whisperModel === 'base.en'}>Base English (142 MB)</option>
-                            <option value="small.en" ?selected=${this._whisperModel === 'small.en'}>Small English (466 MB, most accurate)</option>
+                        <label class="form-label">Plan</label>
+                        <select .value=${this._opencodePrefs.opencodePlan} @change=${e => this._saveOpencodePlan(e.target.value)}>
+                            <option value="go" ?selected=${this._opencodePrefs.opencodePlan === 'go'}>Go subscription</option>
+                            <option value="paygo" ?selected=${this._opencodePrefs.opencodePlan === 'paygo'}>Pay-as-you-go credits</option>
                         </select>
-                        <div class="form-hint">${this.whisperDownloading ? 'Downloading model...' : 'Downloaded automatically on first use'}</div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">OpenCode API Key</label>
+                        <input
+                            type="password"
+                            placeholder="oc_sk_..."
+                            .value=${this._opencodeKey}
+                            @input=${e => this._saveOpencodeKey(e.target.value)}
+                            class=${this._keyError || info.keyValid === false ? 'error' : ''}
+                        />
+                        <div class="form-hint">
+                            ${keyHint}
+                            <span class="link" @click=${() => this.onExternalLink('https://opencode.ai/console')}>Open the Console</span>
+                        </div>
                     </div>
                 </div>
             </details>
 
-            ${this._renderStartButton()} ${this._renderDivider()}
+            <details class="config-section">
+                <summary class="config-summary">
+                    <span class="config-summary-text">
+                        <span class="config-summary-title">Answers to speech and typed text</span>
+                        <span class="config-summary-description">${this._opencodePrefs.opencodeModel} · ${this._opencodePrefs.opencodeEffort}</span>
+                    </span>
+                    ${this._renderConfigChevron()}
+                </summary>
+                <div class="config-content">
+                    ${this._renderOpencodeModelPicker('Text', 'Higher reasoning thinks longer: better answers, slower replies.', 'opencodeModel', 'opencodeEffort', false)}
+                </div>
+            </details>
+
+            <details class="config-section">
+                <summary class="config-summary">
+                    <span class="config-summary-text">
+                        <span class="config-summary-title">Answers to screenshots</span>
+                        <span class="config-summary-description"
+                            >${this._opencodePrefs.opencodeImageModel} · ${this._opencodePrefs.opencodeImageEffort}</span
+                        >
+                    </span>
+                    ${this._renderConfigChevron()}
+                </summary>
+                <div class="config-content">
+                    ${this._renderOpencodeModelPicker('Screenshot', 'Only models that can read images are listed.', 'opencodeImageModel', 'opencodeImageEffort', true)}
+                </div>
+            </details>
+
+            ${this._renderTranscriptionSection()} ${this._renderStartButton()} ${this._renderDivider()}
 
             <div class="mode-links">
                 <button class="mode-link" @click=${() => this._saveMode('byok')}>Use own API keys</button>
+                <button class="mode-link" @click=${() => this._saveMode('claude')}>Use Claude subscription</button>
                 <button class="mode-link" @click=${() => this._saveMode('local')}>Use local AI</button>
             </div>
         `;
@@ -1601,17 +1826,17 @@ export class MainView extends LitElement {
                           `
                         : html`
                               <div class="page-title">
-                                  Cheating Daddy <span class="mode-suffix">${this._mode === 'claude' ? 'Claude' : 'BYOK'}</span>
+                                  Cheating Daddy <span class="mode-suffix">${{ claude: 'Claude', opencode: 'OpenCode' }[this._mode] || 'BYOK'}</span>
                               </div>
                           `
                 }
                 <div class="page-subtitle">
-                    ${this._mode === 'byok' ? 'Bring your own API keys' : this._mode === 'claude' ? 'Use your Claude subscription' : 'Run models locally on your machine'}
+                    ${this._mode === 'byok' ? 'Bring your own API keys' : this._mode === 'claude' ? 'Use your Claude subscription' : this._mode === 'opencode' ? 'Use your OpenCode API key' : 'Run models locally on your machine'}
                 </div>
 
                 <!-- Cloud mode render branch intentionally disabled. -->
                 ${this._mode === 'byok' ? this._renderByokMode() : ''} ${this._mode === 'local' ? this._renderLocalMode() : ''}
-                ${this._mode === 'claude' ? this._renderClaudeMode() : ''}
+                ${this._mode === 'claude' ? this._renderClaudeMode() : ''} ${this._mode === 'opencode' ? this._renderOpencodeMode() : ''}
             </div>
             ${this._mode === 'local' && this._showLocalHelp ? this._renderLocalHelp(closeIcon) : ''}
         `;

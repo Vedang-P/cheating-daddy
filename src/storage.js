@@ -38,6 +38,11 @@ const DEFAULT_PREFERENCES = {
     claudeEffort: 'medium',
     claudeImageModel: 'haiku',
     claudeImageEffort: 'default',
+    opencodePlan: 'go',
+    opencodeModel: 'deepseek-v4.1-flash',
+    opencodeEffort: 'low',
+    opencodeImageModel: 'deepseek-v4.1-flash',
+    opencodeImageEffort: 'low',
 };
 
 const DEFAULT_KEYBINDS = null; // null means use system defaults

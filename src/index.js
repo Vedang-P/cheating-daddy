@@ -28,6 +28,7 @@ app.whenReady().then(async () => {
     createMainWindow();
     setupGeminiIpcHandlers(geminiSessionRef);
     require('./utils/claudeai').setupClaudeIpcHandlers();
+    require('./utils/opencodeai').setupOpencodeIpcHandlers();
     setupStorageIpcHandlers();
     setupGeneralIpcHandlers();
 });

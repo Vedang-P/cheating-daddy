@@ -21,8 +21,11 @@ let whisperBaseUrl = null;
 let localConversationHistory = [];
 let currentSystemPrompt = null;
 let isLocalActive = false;
-// 'llama' = local GGUF model, 'claude' = Claude via the user's subscription (Whisper still runs locally)
+// Which model answers: 'llama' = local GGUF model, 'claude' = Claude via the user's subscription,
+// 'opencode' = OpenCode API key. Whisper always runs locally.
 let llmBackend = 'llama';
+let opencodeClient = null; // OpenCode API client (opencode backend)
+const BACKEND_LABELS = { llama: 'Local AI', claude: 'Claude', opencode: 'OpenCode' };
 let claudeChat = null;
 let claudeImageChatPromise = null; // separate session for screenshots, only when their model/effort differ from text
 let claudeSettings = null; // { model, effort, imageModel, imageEffort }
@@ -304,8 +307,17 @@ async function requestClaude(messages, onText) {
     return answer;
 }
 
+function requestOpencode(messages, onText) {
+    if (!opencodeClient) {
+        throw new Error('OpenCode session is not running');
+    }
+    return opencodeClient.request(messages, onText);
+}
+
 function requestLlm(messages, onText) {
-    return llmBackend === 'claude' ? requestClaude(messages, onText) : requestLlama(messages, onText);
+    if (llmBackend === 'claude') return requestClaude(messages, onText);
+    if (llmBackend === 'opencode') return requestOpencode(messages, onText);
+    return requestLlama(messages, onText);
 }
 
 async function requestLlama(messages, onText) {
@@ -366,7 +378,7 @@ async function sendToLlama(transcription) {
         sendToRenderer('update-status', 'Listening...');
     } catch (error) {
         console.error('[LocalAI] Llama error:', error);
-        sendToRenderer('update-status', 'Local AI error: ' + error.message);
+        sendToRenderer('update-status', BACKEND_LABELS[llmBackend] + ' error: ' + error.message);
         throw error;
     }
 }
@@ -531,7 +543,7 @@ async function startLlamaServer(executablePath, modelPath, projectorPath) {
 }
 
 async function initializeLocalSession(model, whisperModel, profile, customPrompt, options = {}) {
-    const backend = options.backend === 'claude' ? 'claude' : 'llama';
+    const backend = ['claude', 'opencode'].includes(options.backend) ? options.backend : 'llama';
     const usesLlama = backend === 'llama';
     console.log('[LocalAI] Initializing native local session:', { model, whisperModel, profile, backend });
     sendToRenderer('session-initializing', true);
@@ -555,6 +567,15 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
             sendToRenderer('update-status', 'Loading local language model...');
             sendDownloadProgress('Loading language model');
             await startLlamaServer(nativeFiles.llamaBinaryPath, nativeFiles.llamaModelPath, nativeFiles.projectorPath);
+        } else if (backend === 'opencode') {
+            sendToRenderer('update-status', 'Connecting to OpenCode...');
+            sendDownloadProgress('Connecting to OpenCode');
+            const client = await require('./opencodeai').createClient(options.opencode);
+            if (initializationController?.signal.aborted) {
+                client.close();
+                throw Object.assign(new Error('Initialization cancelled'), { name: 'AbortError' });
+            }
+            opencodeClient = client;
         } else {
             sendToRenderer('update-status', 'Connecting to Claude...');
             sendDownloadProgress('Connecting to Claude');
@@ -584,7 +605,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         initializationController = null;
         sendToRenderer('local-ai-download-progress', { active: false });
         sendToRenderer('session-initializing', false);
-        sendToRenderer('update-status', usesLlama ? 'Local AI ready - Listening...' : 'Claude ready - Listening...');
+        sendToRenderer('update-status', BACKEND_LABELS[backend] + ' ready - Listening...');
         console.log('[LocalAI] Native session initialized successfully');
         return true;
     } catch (error) {
@@ -600,7 +621,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         }
         sendToRenderer('local-ai-download-progress', { active: false });
         sendToRenderer('session-initializing', false);
-        sendToRenderer('update-status', wasCancelled ? 'Local AI download cancelled' : 'Local AI error: ' + error.message);
+        sendToRenderer('update-status', wasCancelled ? 'Local AI download cancelled' : BACKEND_LABELS[backend] + ' error: ' + error.message);
         return false;
     }
 }
@@ -620,6 +641,8 @@ function closeLocalSession() {
     initializationController = null;
     claudeChat?.close();
     claudeChat = null;
+    opencodeClient?.close();
+    opencodeClient = null;
     claudeImageChatPromise?.then(
         chat => chat.close(),
         () => {}
@@ -663,7 +686,10 @@ function isLocalSessionActive() {
 }
 
 function hasActiveLlm() {
-    return isLocalActive && (llmBackend === 'claude' ? !!claudeChat : !!llamaProcess);
+    if (!isLocalActive) return false;
+    if (llmBackend === 'claude') return !!claudeChat;
+    if (llmBackend === 'opencode') return !!opencodeClient;
+    return !!llamaProcess;
 }
 
 async function sendLocalText(text) {
@@ -725,7 +751,7 @@ async function sendLocalImage(base64Data, prompt) {
         return { success: true, text: fullText, model: llamaModel };
     } catch (error) {
         console.error('[LocalAI] Image error:', error);
-        sendToRenderer('update-status', 'Local AI image error: ' + error.message);
+        sendToRenderer('update-status', BACKEND_LABELS[llmBackend] + ' image error: ' + error.message);
         return { success: false, error: error.message };
     }
 }

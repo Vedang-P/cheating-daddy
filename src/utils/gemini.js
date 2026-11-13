@@ -1109,6 +1109,32 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
         return success;
     });
 
+    // OpenCode (API key) also reuses the local pipeline: Whisper for audio, the OpenCode gateway for answers
+    ipcMain.handle('initialize-opencode', async (event, rawKey, rawSettings, whisperModel, profile, customPrompt) => {
+        const opencode = require('./opencodeai');
+        const apiKey = opencode.normalizeKey(rawKey);
+        const settings = opencode.normalizeSettings(rawSettings);
+        if (!apiKey || !settings || typeof whisperModel !== 'string' || typeof profile !== 'string') {
+            console.error('[OpenCode] Rejected invalid initialize-opencode parameters');
+            return false;
+        }
+        currentProviderMode = 'local';
+        const success = await getLocalAi().initializeLocalSession(
+            settings.model,
+            whisperModel,
+            profile,
+            typeof customPrompt === 'string' ? customPrompt : '',
+            {
+                backend: 'opencode',
+                opencode: { apiKey, settings },
+            }
+        );
+        if (!success) {
+            currentProviderMode = 'byok';
+        }
+        return success;
+    });
+
     ipcMain.handle('cancel-local-initialization', async () => {
         const cancelled = await getLocalAi().cancelLocalInitialization();
         if (cancelled) {

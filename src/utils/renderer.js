@@ -189,6 +189,33 @@ async function initializeClaude(profile = 'interview') {
     return false;
 }
 
+async function initializeOpencode(profile = 'interview') {
+    const creds = await storage.getCredentials();
+    const apiKey = (creds.opencodeApiKey || '').trim();
+    if (!apiKey) {
+        cheatingDaddy.setStatus('error');
+        return false;
+    }
+
+    const prefs = await storage.getPreferences();
+    const settings = {
+        plan: prefs.opencodePlan || 'go',
+        model: prefs.opencodeModel || 'deepseek-v4.1-flash',
+        effort: prefs.opencodeEffort || 'low',
+        imageModel: prefs.opencodeImageModel || 'deepseek-v4.1-flash',
+        imageEffort: prefs.opencodeImageEffort || 'low',
+    };
+    const whisperModel = prefs.whisperModel || 'tiny.en';
+
+    const success = await ipcRenderer.invoke('initialize-opencode', apiKey, settings, whisperModel, profile, prefs.customPrompt || '');
+    if (success) {
+        cheatingDaddy.setStatus('OpenCode Live');
+        return true;
+    }
+    cheatingDaddy.setStatus('error');
+    return false;
+}
+
 async function cancelLocalInitialization() {
     return ipcRenderer.invoke('cancel-local-initialization');
 }
@@ -1109,6 +1136,7 @@ const cheatingDaddy = {
     initializeCloud,
     initializeLocal,
     initializeClaude,
+    initializeOpencode,
     cancelLocalInitialization,
     startCapture,
     stopCapture,
