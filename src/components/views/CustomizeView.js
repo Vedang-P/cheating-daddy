@@ -306,6 +306,10 @@ export class CustomizeView extends LitElement {
             nextResponse: isMac ? 'Cmd+]' : 'Ctrl+]',
             scrollUp: isMac ? 'Cmd+Shift+Up' : 'Ctrl+Shift+Up',
             scrollDown: isMac ? 'Cmd+Shift+Down' : 'Ctrl+Shift+Down',
+            regenerateAnswer: isMac ? 'Cmd+Alt+R' : 'Ctrl+Alt+R',
+            longerAnswer: isMac ? 'Cmd+Alt+L' : 'Ctrl+Alt+L',
+            shorterAnswer: isMac ? 'Cmd+Alt+S' : 'Ctrl+Alt+S',
+            backupModelAnswer: isMac ? 'Cmd+Alt+B' : 'Ctrl+Alt+B',
         };
     }
 
@@ -322,6 +326,10 @@ export class CustomizeView extends LitElement {
             { key: 'nextResponse', name: 'Next Response', description: 'Move to next AI response' },
             { key: 'scrollUp', name: 'Scroll Response Up', description: 'Scroll response content upward' },
             { key: 'scrollDown', name: 'Scroll Response Down', description: 'Scroll response content downward' },
+            { key: 'regenerateAnswer', name: 'Regenerate Answer', description: 'Answer the last question again (OpenCode)' },
+            { key: 'longerAnswer', name: 'Longer Answer', description: 'Answer the last question again, in more detail' },
+            { key: 'shorterAnswer', name: 'Shorter Answer', description: 'Answer the last question again, more briefly' },
+            { key: 'backupModelAnswer', name: 'Use Backup Model', description: 'Answer the last question with the backup model' },
         ];
     }
 
@@ -587,7 +595,7 @@ export class CustomizeView extends LitElement {
                             <option value="balanced">Balanced (a short paragraph)</option>
                             <option value="detailed">Detailed (full explanation)</option>
                         </select>
-                        <div class="form-hint">Applies the next time you start a session.</div>
+                        <div class="form-hint">Applies to the next answer, including Analyze Screen.</div>
                     </div>
                 </div>
             </section>

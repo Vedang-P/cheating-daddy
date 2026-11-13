@@ -80,6 +80,43 @@ export class AssistantView extends LitElement {
             }
         }
 
+        /* ── Answer info bar ── */
+
+        .answer-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: var(--space-sm);
+            flex-wrap: wrap;
+            padding: 2px var(--space-md);
+            border-top: 1px solid var(--border);
+            background: var(--bg-app);
+            font-size: 10px;
+            font-family: var(--font-mono);
+            color: var(--text-muted);
+        }
+
+        .answer-meta.backup {
+            color: #fbbf24;
+        }
+
+        .answer-actions button {
+            background: none;
+            border: 1px solid var(--border);
+            color: var(--text-muted);
+            border-radius: 100px;
+            padding: 1px 8px;
+            margin-left: 4px;
+            font-size: 10px;
+            font-family: var(--font-mono);
+            cursor: pointer;
+        }
+
+        .answer-actions button:hover {
+            color: var(--text-primary);
+            border-color: var(--accent);
+        }
+
         /* ── Response area ── */
 
         .response-container {
@@ -375,7 +412,40 @@ export class AssistantView extends LitElement {
         shouldAnimateResponse: { type: Boolean },
         isAnalyzing: { type: Boolean, state: true },
         liveInput: { type: Object },
+        answerMetas: { type: Object },
     };
+
+    _fmtSeconds(ms) {
+        return ms == null ? '-' : `${(ms / 1000).toFixed(1)}s`;
+    }
+
+    // One small line about the answer on screen (model, speed, tokens) plus the answer-again buttons
+    _renderAnswerBar() {
+        const meta = this.answerMetas?.[this.currentResponseIndex];
+        if (!meta) return '';
+        const tokens = meta.tokensOut != null ? `${meta.tokensOut} tokens${meta.tokensIn != null ? ` (${meta.tokensIn} in)` : ''}` : '';
+        const cost = typeof meta.cost === 'number' && meta.cost > 0 ? `$${meta.cost < 0.01 ? meta.cost.toFixed(5) : meta.cost.toFixed(3)}` : '';
+        const parts = [
+            meta.model,
+            meta.backup ? 'backup model' : '',
+            `first words ${this._fmtSeconds(meta.ttfbMs)}`,
+            `total ${this._fmtSeconds(meta.totalMs)}`,
+            tokens,
+            cost,
+        ].filter(Boolean);
+        const again = mode => window.require('electron').ipcRenderer.invoke('reanswer-last', mode);
+        return html`
+            <div class="answer-bar">
+                <span class="answer-meta ${meta.backup ? 'backup' : ''}">${parts.join(' · ')}</span>
+                <span class="answer-actions">
+                    <button title="Answer again (Ctrl+Alt+R)" @click=${() => again('regenerate')}>Regenerate</button>
+                    <button title="More detail (Ctrl+Alt+L)" @click=${() => again('longer')}>Longer</button>
+                    <button title="Shorter (Ctrl+Alt+S)" @click=${() => again('shorter')}>Shorter</button>
+                    <button title="Answer with the backup model (Ctrl+Alt+B)" @click=${() => again('backup')}>Backup model</button>
+                </span>
+            </div>
+        `;
+    }
 
     _renderLive() {
         const l = this.liveInput;
@@ -395,6 +465,7 @@ export class AssistantView extends LitElement {
                           <span class="live-text" id="liveSent">${l.image ? '[screenshot] ' : ''}${l.sent}</span>
                       </div>`
                     : ''}
+                ${l.notice ? html`<div class="live-row"><span class="live-label">Notice</span><span class="live-text">${l.notice}</span></div>` : ''}
                 ${l.error ? html`<div class="live-row"><span class="live-label">Error</span><span class="live-text error">${l.error}</span></div>` : ''}
             </div>
         `;
@@ -780,6 +851,7 @@ export class AssistantView extends LitElement {
         return html`
             ${this._renderLive()}
             <div class="response-container" id="responseContainer"></div>
+            ${this._renderAnswerBar()}
 
             ${hasMultipleResponses ? html`
                 <div class="response-nav">

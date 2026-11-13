@@ -117,7 +117,24 @@ function getDefaultKeybinds() {
         scrollUp: isMac ? 'Cmd+Shift+Up' : 'Ctrl+Shift+Up',
         scrollDown: isMac ? 'Cmd+Shift+Down' : 'Ctrl+Shift+Down',
         emergencyErase: isMac ? 'Cmd+Shift+E' : 'Ctrl+Shift+E',
+        // Answer the last question again (OpenCode sessions)
+        regenerateAnswer: isMac ? 'Cmd+Alt+R' : 'Ctrl+Alt+R',
+        longerAnswer: isMac ? 'Cmd+Alt+L' : 'Ctrl+Alt+L',
+        shorterAnswer: isMac ? 'Cmd+Alt+S' : 'Ctrl+Alt+S',
+        backupModelAnswer: isMac ? 'Cmd+Alt+B' : 'Ctrl+Alt+B',
     };
+}
+
+// keybind name -> what to do with the last question
+const REANSWER_KEYBINDS = { regenerateAnswer: 'regenerate', longerAnswer: 'longer', shorterAnswer: 'shorter', backupModelAnswer: 'backup' };
+
+async function reanswer(mode, sendToRenderer) {
+    try {
+        const result = await require('./localai').reanswerLast(mode);
+        if (result && result.success === false && result.error) sendToRenderer('update-status', result.error);
+    } catch (error) {
+        console.error('Re-answer failed:', error);
+    }
 }
 
 function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessionRef) {
@@ -282,6 +299,17 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessi
         }
     }
 
+    // Register the answer-again shortcuts (regenerate, longer, shorter, backup model)
+    for (const [name, mode] of Object.entries(REANSWER_KEYBINDS)) {
+        if (!keybinds[name]) continue;
+        try {
+            globalShortcut.register(keybinds[name], () => reanswer(mode, sendToRenderer));
+            console.log(`Registered ${name}: ${keybinds[name]}`);
+        } catch (error) {
+            console.error(`Failed to register ${name} (${keybinds[name]}):`, error);
+        }
+    }
+
     // Register emergency erase shortcut
     if (keybinds.emergencyErase) {
         try {
@@ -311,6 +339,16 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessi
 }
 
 function setupWindowIpcHandlers(mainWindow, sendToRenderer, geminiSessionRef) {
+    // Same actions as the shortcuts, for the buttons under an answer
+    ipcMain.handle('reanswer-last', async (event, mode) => {
+        if (typeof mode !== 'string' || !Object.values(REANSWER_KEYBINDS).includes(mode)) return { success: false, error: 'Unknown action' };
+        try {
+            return await require('./localai').reanswerLast(mode);
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
+    });
+
     ipcMain.on('view-changed', (event, view) => {
         if (!mainWindow.isDestroyed()) {
             const isLiveMode = view === 'assistant';

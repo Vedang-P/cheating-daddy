@@ -759,6 +759,8 @@ export class MainView extends LitElement {
             opencodeEffort: 'low',
             opencodeImageModel: 'deepseek-v4.1-flash',
             opencodeImageEffort: 'low',
+            opencodeFallbackModel: 'glm-5.3-flash',
+            whisperFast: true,
         };
         this._opencodeModels = [];
         this._opencodeInfo = { keyValid: null, error: '' };
@@ -820,6 +822,8 @@ export class MainView extends LitElement {
                 opencodeEffort: prefs.opencodeEffort || 'low',
                 opencodeImageModel: prefs.opencodeImageModel || 'deepseek-v4.1-flash',
                 opencodeImageEffort: prefs.opencodeImageEffort || 'low',
+                opencodeFallbackModel: prefs.opencodeFallbackModel ?? 'glm-5.3-flash',
+                whisperFast: prefs.whisperFast !== false,
             };
 
             if (this._mode === 'claude') this._refreshClaudeStatus();
@@ -1066,6 +1070,30 @@ export class MainView extends LitElement {
                       </div>`
                     : ''
             }
+        `;
+    }
+
+    // The model that answers when the main one is down (or when you press the backup hotkey)
+    _renderOpencodeBackupPicker() {
+        const current = this._opencodePrefs.opencodeFallbackModel;
+        const main = this._opencodePrefs.opencodeModel;
+        const loaded = this._opencodeModels.length > 0 && this._opencodeInfo.keyValid === true;
+        const list = this._opencodeModels.filter(m => m.id !== main);
+        const missing = current && loaded && !list.some(m => m.id === current);
+        return html`
+            <div class="form-group">
+                <label class="form-label">Backup model</label>
+                <select .value=${current} @change=${e => this._saveOpencodePref('opencodeFallbackModel', e.target.value)}>
+                    <option value="" ?selected=${!current}>None (no backup)</option>
+                    ${missing ? html`<option value=${current} selected>${current} (not enabled for this key)</option>` : ''}
+                    ${list.map(m => html`<option value=${m.id} ?selected=${current === m.id}>${m.name}</option>`)}
+                </select>
+                <div class="form-hint">
+                    ${missing
+                        ? 'This model is not enabled for your key, so there is no backup right now. Enable it in the OpenCode console or pick another.'
+                        : 'Answers when the main model fails twice in a row, or on the backup hotkey. It is never used otherwise.'}
+                </div>
+            </div>
         `;
     }
 
@@ -1629,6 +1657,19 @@ export class MainView extends LitElement {
                         </select>
                         <div class="form-hint">${this.whisperDownloading ? 'Downloading model...' : 'Downloaded automatically on first use'}</div>
                     </div>
+                    <div class="form-group">
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                            <input
+                                type="checkbox"
+                                .checked=${this._opencodePrefs.whisperFast !== false}
+                                @change=${e => this._saveOpencodePref('whisperFast', e.target.checked)}
+                            />
+                            Faster transcription
+                        </label>
+                        <div class="form-hint">
+                            About twice as fast. Very long questions are split into pieces. Turn it off if transcripts look wrong. Applies from the next session.
+                        </div>
+                    </div>
                 </div>
             </details>
         `;
@@ -1777,6 +1818,7 @@ export class MainView extends LitElement {
                 </summary>
                 <div class="config-content">
                     ${this._renderOpencodeModelPicker('Text', 'Higher reasoning thinks longer: better answers, slower replies.', 'opencodeModel', 'opencodeEffort', false)}
+                    ${this._renderOpencodeBackupPicker()}
                 </div>
             </details>
 

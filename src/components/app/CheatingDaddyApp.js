@@ -388,6 +388,7 @@ export class CheatingDaddyApp extends LitElement {
         _updateAvailable: { state: true },
         _whisperDownloading: { state: true },
         _liveInput: { state: true },
+        _answerMetas: { state: true },
         _localAiDownloadProgress: { state: true },
     };
 
@@ -414,7 +415,8 @@ export class CheatingDaddyApp extends LitElement {
         this._timerInterval = null;
         this._updateAvailable = false;
         this._whisperDownloading = false;
-        this._liveInput = { stage: 'idle', heard: '', sent: '', backend: '', image: false, error: '' };
+        this._liveInput = { stage: 'idle', heard: '', sent: '', backend: '', image: false, error: '', notice: '' };
+        this._answerMetas = {}; // by response index: how long the answer took, which model, how many tokens
         this._localAiDownloadProgress = { active: false, label: '', percentage: null };
         this._localVersion = '';
 
@@ -478,6 +480,10 @@ export class CheatingDaddyApp extends LitElement {
             });
             ipcRenderer.on('reconnect-failed', (_, data) => this.addNewResponse(data.message));
             ipcRenderer.on('live-input', (_, ev) => this._handleLiveInput(ev));
+            ipcRenderer.on('answer-meta', (_, meta) => {
+                if (!meta || typeof meta !== 'object' || this.responses.length === 0) return;
+                this._answerMetas = { ...this._answerMetas, [this.responses.length - 1]: meta };
+            });
             ipcRenderer.on('whisper-downloading', (_, downloading) => {
                 this._whisperDownloading = downloading;
             });
@@ -498,6 +504,7 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.removeAllListeners('click-through-toggled');
             ipcRenderer.removeAllListeners('reconnect-failed');
             ipcRenderer.removeAllListeners('live-input');
+            ipcRenderer.removeAllListeners('answer-meta');
             ipcRenderer.removeAllListeners('whisper-downloading');
             ipcRenderer.removeAllListeners('local-ai-download-progress');
         }
@@ -509,7 +516,7 @@ export class CheatingDaddyApp extends LitElement {
         const cur = this._liveInput;
         const next = { ...cur, stage: ev.stage };
         if (ev.stage === 'hearing') {
-            if (!text) Object.assign(next, { heard: '', sent: '', error: '' });
+            if (!text) Object.assign(next, { heard: '', sent: '', error: '', notice: '' });
             else next.heard = text;
         } else if (ev.stage === 'heard') {
             next.heard = text;
@@ -517,6 +524,8 @@ export class CheatingDaddyApp extends LitElement {
             // typed text and screenshots never pass through "heard"
             if (ev.image || cur.stage !== 'heard') next.heard = '';
             Object.assign(next, { sent: text, backend: typeof ev.backend === 'string' ? ev.backend : '', image: !!ev.image, error: '' });
+        } else if (ev.stage === 'notice') {
+            next.notice = text;
         } else if (ev.stage === 'error') {
             next.error = text;
         }
@@ -683,6 +692,7 @@ export class CheatingDaddyApp extends LitElement {
 
         cheatingDaddy.startCapture(this.selectedScreenshotInterval, this.selectedImageQuality);
         this.responses = [];
+        this._answerMetas = {};
         this.currentResponseIndex = -1;
         this.startTime = Date.now();
         this.sessionActive = true;
@@ -842,6 +852,7 @@ export class CheatingDaddyApp extends LitElement {
                         .onSendText=${msg => this.handleSendText(msg)}
                         .shouldAnimateResponse=${this.shouldAnimateResponse}
                         .liveInput=${this._liveInput}
+                        .answerMetas=${this._answerMetas}
                         @response-index-changed=${this.handleResponseIndexChanged}
                         @response-animation-complete=${() => {
                             this.shouldAnimateResponse = false;

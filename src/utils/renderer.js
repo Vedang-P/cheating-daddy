@@ -204,6 +204,8 @@ async function initializeOpencode(profile = 'interview') {
         effort: prefs.opencodeEffort || 'low',
         imageModel: prefs.opencodeImageModel || 'deepseek-v4.1-flash',
         imageEffort: prefs.opencodeImageEffort || 'low',
+        // undefined = default backup model, '' = none
+        fallbackModel: typeof prefs.opencodeFallbackModel === 'string' ? prefs.opencodeFallbackModel : undefined,
     };
     const whisperModel = prefs.whisperModel || 'tiny.en';
 
@@ -609,10 +611,50 @@ async function captureScreenshot(imageQuality = 'medium', isManual = false) {
     );
 }
 
-const MANUAL_SCREENSHOT_PROMPT = `Help me on this page, give me the answer no bs, complete answer.
+// What "Analyze Screen" asks for depends on the Response length setting.
+const SCREENSHOT_PROMPTS = {
+    brief: `Help me on this page, give me the answer no bs, complete answer.
 So if its a code question, give me the approach in few bullet points, then the entire code. Also if theres anything else i need to know, tell me.
 If its a question about the website, give me the answer no bs, complete answer.
-If its a mcq question, give me the answer no bs, complete answer.`;
+If its a mcq question, give me the answer no bs, complete answer.`,
+
+    balanced: `Help me on this page. Give me a complete answer, without filler.
+
+If it is a coding question:
+1. Start with the approach, written as a short, human-friendly paragraph the way I would explain it out loud to an interviewer (what the idea is and why it works), not as bullet points.
+2. Then give the entire, working code in one code block.
+3. Then add "Good to know": time and space complexity, the important edge cases, and any pitfall worth mentioning.
+
+If it is a multiple-choice question: give the correct option clearly first, then one or two sentences on why it is right.
+If it is a question about the page or website: answer it completely and directly.
+If there is anything else on the page I should know to deal with it, tell me.`,
+
+    detailed: `Help me on this page. Give a very thorough, detailed, well-organized answer, written so I can speak it or study from it. Use markdown headings.
+
+If it is a coding question, cover all of this in order:
+1. **Problem in my own words**: restate it briefly and list any assumptions or constraints you are relying on (and what you would ask the interviewer to clarify).
+2. **Approach**: explain, as a clear human-friendly walkthrough for an interviewer, how to get from the naive solution to the best one, and why each step is needed. Mention the brute-force idea and why it falls short, then the optimal idea and why it works.
+3. **Worked example**: trace the algorithm on a small example from the page, step by step.
+4. **Full code**: the entire, working, well-commented solution in one code block, using the language shown on the page (or the most sensible one if none is shown).
+5. **Complexity**: time and space, each with a short justification.
+6. **Edge cases and pitfalls**: empty or minimal input, duplicates, overflow, negative values, large inputs, off-by-one traps, and whatever else applies. Say how the code handles each.
+7. **Tests**: a few concrete test cases with expected outputs, including edge cases.
+8. **Alternatives and follow-ups**: other valid approaches with their trade-offs, and the follow-up questions an interviewer is likely to ask, with short answers.
+
+If it is a multiple-choice question: state the correct option first, then explain the concept behind it, explain why it is correct, and explain why each of the other options is wrong. Mention any trick or common misconception in the wording.
+If it is a system design, behavioral, or other open-ended question: give a structured, complete answer with the reasoning, concrete examples, and trade-offs.
+If it is a question about the page or website: answer it completely, quoting the relevant details you see.
+Finish with anything else I should know to handle this well.`,
+};
+
+async function getScreenshotPrompt() {
+    try {
+        const prefs = await storage.getPreferences();
+        return SCREENSHOT_PROMPTS[prefs.responseDetail] || SCREENSHOT_PROMPTS.brief;
+    } catch {
+        return SCREENSHOT_PROMPTS.brief;
+    }
+}
 
 async function captureManualScreenshot(imageQuality = null) {
     console.log('Manual screenshot triggered');
@@ -676,9 +718,10 @@ async function captureManualScreenshot(imageQuality = null) {
                 console.log(`Sending image: ${destW}x${destH}, ~${Math.round(base64data.length / 1024)}KB`);
 
                 // Send image with prompt to HTTP API (response streams via IPC events)
+                const screenshotPrompt = await getScreenshotPrompt();
                 const result = await ipcRenderer.invoke('send-image-content', {
                     data: base64data,
-                    prompt: MANUAL_SCREENSHOT_PROMPT,
+                    prompt: screenshotPrompt,
                 });
 
                 if (result.success) {

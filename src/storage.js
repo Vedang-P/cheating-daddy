@@ -28,6 +28,8 @@ const DEFAULT_PREFERENCES = {
     selectedScreenshotInterval: '5',
     selectedImageQuality: 'medium',
     responseDetail: 'brief',
+    whisperFast: true,
+    opencodeFallbackModel: 'glm-5.3-flash',
     advancedMode: false,
     audioMode: 'speaker_only',
     fontSize: 'medium',

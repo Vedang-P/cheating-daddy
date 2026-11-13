@@ -15,12 +15,19 @@ function planBase(plan) {
 }
 
 const DEFAULT_MODEL = 'deepseek-v4.1-flash';
+// The backup model used when the main one is down. '' (none) disables the backup.
+const DEFAULT_FALLBACK_MODEL = 'glm-5.3-flash';
 // 'default' sends no reasoning setting, so the model decides. 'off' turns thinking off (toggleable models only).
 const DEFAULT_EFFORT = 'low';
 const MAX_OUTPUT_TOKENS = 8192;
 const MODELS_TIMEOUT_MS = 15000;
-// A request is abandoned if nothing arrives for this long (the first token can take a while at high reasoning)
-const IDLE_TIMEOUT_MS = 90000;
+// Nothing at all from the gateway for this long after sending the request (reasoning tokens count as something)
+const FIRST_DATA_TIMEOUT_MS = 45000;
+// A stream that goes quiet in the middle of an answer
+const STALL_TIMEOUT_MS = 30000;
+const RETRY_DELAY_MS = 600;
+// After the main model failed twice and the backup answered, go straight to the backup for this long
+const PRIMARY_DOWN_MS = 90000;
 
 const FALLBACK_MODELS = [
     {
@@ -83,11 +90,16 @@ function stripThinking(text) {
     return text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*$/, '');
 }
 
-function describeError(status, body) {
-    let message = '';
+function errorMessage(body) {
     try {
-        message = JSON.parse(body)?.error?.message || '';
-    } catch {}
+        return JSON.parse(body)?.error?.message || '';
+    } catch {
+        return '';
+    }
+}
+
+function describeError(status, body) {
+    const message = errorMessage(body);
     if (status === 401) return 'OpenCode rejected the API key. Check it in the OpenCode settings.';
     if (status === 402) return `OpenCode account has no credit left. ${message}`.trim();
     if (status === 403)
@@ -96,12 +108,46 @@ function describeError(status, body) {
     return `OpenCode error ${status}: ${message || body.slice(0, 200)}`;
 }
 
+// What kind of failure was this? It decides whether to retry and whether the backup model may be used.
+//   auth        – the key or the account is the problem; any model would fail the same way. Never retried, never switched.
+//   unavailable – this model cannot be used right now (not found / not enabled). Certain, so no retry, go to the backup.
+//   rate, server, network, timeout, dropped, empty – the model (or the connection) failed this time. Retried once, then the backup.
+//   other       – a bad request or something unknown. Surfaced as is (switching models would not help and could hide a bug).
+function classify(status, body) {
+    if (status === 401 || status === 402) return 'auth';
+    if (status === 429) return 'rate';
+    if (status === 408 || status >= 500) return 'server';
+    if (status === 404) return 'unavailable';
+    if (status === 400 || status === 403) {
+        const message = errorMessage(body);
+        if (
+            /model/i.test(message) &&
+            /(not found|not available|unavailable|not supported|not enabled|does not exist|unknown|disabled|no access|not allowed)/i.test(message)
+        ) {
+            return 'unavailable';
+        }
+    }
+    return 'other';
+}
+
+const RETRYABLE = new Set(['rate', 'server', 'network', 'timeout', 'dropped', 'empty']);
+
+class OpenCodeError extends Error {
+    constructor(message, kind) {
+        super(message);
+        this.kind = kind;
+        this.cancelled = kind === 'cancelled';
+    }
+}
+
 // Checks the settings sent by the renderer; returns a clean copy, or null if they are unusable
 function normalizeSettings(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const modelOk = v => typeof v === 'string' && /^[A-Za-z0-9][\w.:@/-]{0,99}$/.test(v);
     const effortOk = v => v === undefined || (typeof v === 'string' && /^[a-z]{1,16}$/.test(v));
     if (!modelOk(raw.model) || !modelOk(raw.imageModel) || !effortOk(raw.effort) || !effortOk(raw.imageEffort)) return null;
+    // undefined = use the default backup; '' = no backup
+    if (raw.fallbackModel !== undefined && raw.fallbackModel !== '' && !modelOk(raw.fallbackModel)) return null;
     const plan = raw.plan === undefined ? DEFAULT_PLAN : raw.plan;
     if (!PLANS[plan]) return null;
     return {
@@ -110,6 +156,7 @@ function normalizeSettings(raw) {
         effort: raw.effort || DEFAULT_EFFORT,
         imageModel: raw.imageModel,
         imageEffort: raw.imageEffort || DEFAULT_EFFORT,
+        fallbackModel: raw.fallbackModel === undefined ? DEFAULT_FALLBACK_MODEL : raw.fallbackModel,
     };
 }
 
@@ -119,16 +166,23 @@ function normalizeKey(raw) {
     return /^[\x21-\x7e]{8,200}$/.test(key) ? key : null;
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 class OpenCodeClient {
-    constructor({ apiKey, settings }) {
+    constructor({ apiKey, settings, models = [] }) {
         this.apiKey = apiKey;
         this.settings = settings;
+        this.modelInfo = new Map(models.map(m => [m.id, m]));
         // One stable ID for the whole run lets the gateway route the conversation consistently and reuse its prompt cache
         this.sessionId = `ses_${crypto.randomBytes(32).toString('hex')}`;
         this.controllers = new Set();
         // For each model + reasoning choice, which way of spelling it the gateway accepted last (see reasoningAttempts)
         this.reasoningStart = new Map();
         this.closed = false;
+        this.primaryDownUntil = 0;
+        this.lastMeta = null; // how the latest answer was produced: model, timings, tokens, whether the backup was used
+        this.onEvent = null; // ({ type: 'fallback', from, to, reason }) when the backup model takes over
+        this.notes = []; // things the user should be told at start-up (for example an unavailable backup model)
     }
 
     // The ways to ask for a reasoning level, best first; the last one sends nothing. 'default' sends nothing at all,
@@ -139,19 +193,115 @@ class OpenCodeClient {
         return [{ reasoning_effort: effort }, {}];
     }
 
-    async request(messages, onText) {
-        if (this.closed) throw new Error('OpenCode session is closed');
+    identityNote(model) {
+        // Without this, models trained on other models' output often claim to be Claude/GPT when asked what they are
+        return `Model identity: you are ${model}, accessed through the OpenCode API. Questions like "tell me about yourself" or "who are you" are addressed to the user, not to you: answer them in your role above, as the user would. Only when someone explicitly asks which AI, model or LLM is answering, say it is ${model} via the OpenCode API; never claim to be Claude, ChatGPT or any other model.`;
+    }
+
+    // The backup model for this kind of request, or null when none is set or it could not do the job
+    backupFor(hasImage, primaryModel) {
+        const id = this.settings.fallbackModel;
+        if (!id || id === primaryModel) return null;
+        const info = this.modelInfo.get(id);
+        if (hasImage && info && !info.images) return null; // a text-only backup cannot read a screenshot
+        return { model: id, effort: this.fitted(id, this.settings.effort) };
+    }
+
+    fitted(modelId, effort) {
+        return fitEffort([...this.modelInfo.values()], modelId, effort);
+    }
+
+    // options: { forceBackup, quiet, effort }
+    //   forceBackup – answer with the backup model only (the manual switch)
+    //   quiet       – housekeeping call (summaries): no statistics, no effect on the main/backup state
+    //   effort      – reasoning level to use for the main model instead of the configured one
+    async request(messages, onText, options = {}) {
+        if (this.closed) throw new OpenCodeError('OpenCode session is closed', 'closed');
         const last = messages[messages.length - 1];
         const hasImage = Array.isArray(last?.content) && last.content.some(part => part.type === 'image_url');
-        const model = hasImage ? this.settings.imageModel : this.settings.model;
-        const effort = hasImage ? this.settings.imageEffort : this.settings.effort;
+        const primary = {
+            model: hasImage ? this.settings.imageModel : this.settings.model,
+            effort: options.effort || (hasImage ? this.settings.imageEffort : this.settings.effort),
+        };
+        const backup = this.backupFor(hasImage, primary.model);
 
-        // Without this, models trained on other models' output often claim to be Claude/GPT when asked what they are
-        const identity = `Model identity: you are ${model}, accessed through the OpenCode API. Questions like "tell me about yourself" or "who are you" are addressed to the user, not to you: answer them in your role above, as the user would. Only when someone explicitly asks which AI, model or LLM is answering, say it is ${model} via the OpenCode API; never claim to be Claude, ChatGPT or any other model.`;
-        messages = messages.map((m, i) =>
-            i === 0 && m.role === 'system' && typeof m.content === 'string' ? { ...m, content: `${m.content}\n\n${identity}` } : m
+        let order;
+        if (options.forceBackup) {
+            if (!backup) throw new OpenCodeError('No backup model is available. Pick one in the OpenCode settings.', 'other');
+            order = [backup];
+        } else if (!backup) {
+            order = [primary];
+        } else if (!options.quiet && this.primaryDownUntil > Date.now()) {
+            order = [backup, primary]; // the main model failed recently: try the backup first, the main model last
+        } else {
+            order = [primary, backup];
+        }
+
+        const startedAt = Date.now();
+        let firstTextAt = 0;
+        const track = text => {
+            if (!firstTextAt) firstTextAt = Date.now();
+            onText?.(text);
+        };
+
+        let failure = null;
+        for (let i = 0; i < order.length; i++) {
+            const entry = order[i];
+            try {
+                const result = await this.runModel(entry, messages, track);
+                if (!options.quiet) {
+                    const usedBackup = entry === backup;
+                    if (usedBackup && !options.forceBackup && order[0] === primary) {
+                        this.primaryDownUntil = Date.now() + PRIMARY_DOWN_MS;
+                        this.onEvent?.({
+                            type: 'fallback',
+                            from: primary.model,
+                            to: entry.model,
+                            reason: failure?.message || 'the main model failed',
+                        });
+                    } else if (!usedBackup && !options.forceBackup) {
+                        this.primaryDownUntil = 0;
+                    }
+                    this.lastMeta = {
+                        model: entry.model,
+                        backup: usedBackup,
+                        forced: !!options.forceBackup,
+                        ttfbMs: firstTextAt ? firstTextAt - startedAt : null,
+                        totalMs: Date.now() - startedAt,
+                        usage: result.usage || null,
+                    };
+                }
+                return result.text;
+            } catch (error) {
+                failure = error;
+                const mayFailOver = error.kind && (RETRYABLE.has(error.kind) || error.kind === 'unavailable');
+                if (!mayFailOver || i === order.length - 1) throw error;
+                console.warn(`[OpenCode] ${entry.model} failed (${error.kind}): ${error.message}; trying ${order[i + 1].model}`);
+            }
+        }
+        throw failure;
+    }
+
+    // Runs one model: at most two tries, the second only for a failure that can be temporary
+    async runModel(entry, messages, onText) {
+        const withIdentity = messages.map((m, i) =>
+            i === 0 && m.role === 'system' && typeof m.content === 'string'
+                ? { ...m, content: `${m.content}\n\n${this.identityNote(entry.model)}` }
+                : m
         );
+        let failure;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const result = await this.sendWithReasoningFallback(entry.model, withIdentity, entry.effort, onText);
+            if (result.error === undefined) return result;
+            failure = new OpenCodeError(result.error, result.kind || 'other');
+            if (!RETRYABLE.has(failure.kind) || this.closed) break;
+            if (attempt === 0) await sleep(result.retryAfterMs || RETRY_DELAY_MS);
+        }
+        throw failure;
+    }
 
+    // Tries the reasoning spellings in order (see reasoningAttempts); returns the result of the one the gateway accepts
+    async sendWithReasoningFallback(model, messages, effort, onText) {
         const attempts = this.reasoningAttempts(effort);
         const memoKey = `${model}|${effort}`;
         let index = this.reasoningStart.get(memoKey) || 0;
@@ -164,22 +314,22 @@ class OpenCodeClient {
                 console.warn(`[OpenCode] ${model} rejected the reasoning setting for "${effort}"; trying another form`);
                 continue;
             }
-            if (result.error || result.reasoningRejected) throw new Error(result.error || 'OpenCode rejected the request.');
-            return result.text;
+            if (result.reasoningRejected) return { error: 'OpenCode rejected the request.', kind: 'other' };
+            return result;
         }
     }
 
-    // Returns { text } on success, { error } on failure, or { reasoningRejected: true } for a 400 about reasoning fields
+    // Returns { text, usage } on success, { error, kind } on failure, or { reasoningRejected: true } for a 400 about reasoning fields
     async send(model, messages, extra, onText) {
         const controller = new AbortController();
         this.controllers.add(controller);
         let timer;
-        const touch = () => {
+        const touch = ms => {
             clearTimeout(timer);
-            timer = setTimeout(() => controller.abort(new Error('OpenCode stopped responding. Try again.')), IDLE_TIMEOUT_MS);
+            timer = setTimeout(() => controller.abort(Object.assign(new Error('OpenCode stopped responding.'), { timeout: true })), ms);
         };
         try {
-            touch();
+            touch(FIRST_DATA_TIMEOUT_MS);
             const response = await fetch(`${planBase(this.settings.plan)}/openai/v1/chat/completions`, {
                 method: 'POST',
                 headers: {
@@ -202,7 +352,12 @@ class OpenCodeClient {
             if (!response.ok) {
                 const body = await response.text();
                 if (response.status === 400 && Object.keys(extra).length && /reasoning|thinking/i.test(body)) return { reasoningRejected: true };
-                return { error: describeError(response.status, body) };
+                const retryAfter = Number(response.headers.get('retry-after'));
+                return {
+                    error: describeError(response.status, body),
+                    kind: classify(response.status, body),
+                    retryAfterMs: retryAfter > 0 ? Math.min(retryAfter * 1000, 3000) : 0,
+                };
             }
 
             const decoder = new TextDecoder();
@@ -211,8 +366,9 @@ class OpenCodeClient {
             let sawReasoning = false;
             let finishReason = null;
             let sawDone = false;
+            let usage = null;
             for await (const chunk of response.body) {
-                touch();
+                touch(STALL_TIMEOUT_MS);
                 pending += decoder.decode(chunk, { stream: true });
                 const lines = pending.split('\n');
                 pending = lines.pop() || '';
@@ -227,7 +383,12 @@ class OpenCodeClient {
                     } catch {
                         continue;
                     }
-                    if (event.error) return { error: describeError(Number(event.error.code) || 500, JSON.stringify({ error: event.error })) };
+                    if (event.error) {
+                        const status = Number(event.error.code) || 500;
+                        const body = JSON.stringify({ error: event.error });
+                        return { error: describeError(status, body), kind: classify(status, body) };
+                    }
+                    if (event.usage) usage = event.usage;
                     finishReason = event.choices?.[0]?.finish_reason || finishReason;
                     const delta = event.choices?.[0]?.delta;
                     if (delta?.reasoning_content) sawReasoning = true;
@@ -245,26 +406,30 @@ class OpenCodeClient {
                     error: sawReasoning
                         ? 'The model used its whole output budget thinking and gave no answer. Lower the reasoning level in the OpenCode settings.'
                         : 'The model returned an empty answer.',
+                    kind: 'empty',
                 };
             }
             // A stream that just stops (no finish reason and no [DONE]) is a dropped connection, not a finished answer
-            if (!finishReason && !sawDone) return { error: 'The connection to OpenCode ended before the answer was finished. Try again.' };
+            if (!finishReason && !sawDone) return { error: 'The connection to OpenCode ended before the answer was finished.', kind: 'dropped' };
             if (finishReason === 'length') {
-                return { text: `${answer}\n\n(Answer cut off at the output limit. Lower the reasoning level or ask for a shorter answer.)` };
+                return { text: `${answer}\n\n(Answer cut off at the output limit. Lower the reasoning level or ask for a shorter answer.)`, usage };
             }
-            return { text: answer };
+            return { text: answer, usage };
         } catch (error) {
-            if (this.closed) return { error: 'OpenCode session closed' };
-            return {
-                error:
-                    controller.signal.aborted && controller.signal.reason?.message
-                        ? controller.signal.reason.message
-                        : `OpenCode request failed: ${error.message}`,
-            };
+            const reason = controller.signal.aborted ? controller.signal.reason : null;
+            if (this.closed) return { error: 'OpenCode session closed', kind: 'closed' };
+            if (reason?.cancelled) return { error: 'Cancelled', kind: 'cancelled' };
+            if (reason?.timeout) return { error: 'OpenCode stopped responding.', kind: 'timeout' };
+            return { error: `OpenCode request failed: ${error.message}`, kind: 'network' };
         } finally {
             clearTimeout(timer);
             this.controllers.delete(controller);
         }
+    }
+
+    // Stops whatever is being generated right now; the session stays usable
+    cancel() {
+        for (const controller of this.controllers) controller.abort(Object.assign(new Error('Cancelled'), { cancelled: true }));
     }
 
     close() {
@@ -278,16 +443,26 @@ class OpenCodeClient {
 async function createClient({ apiKey, settings }) {
     const checked = await listModels(apiKey, settings.plan);
     if (checked.keyValid === false) throw new Error('OpenCode rejected the API key. Check it in the OpenCode settings.');
-    // Drop a reasoning level the chosen model does not offer (the saved default "low" may not exist for every model)
-    const fitted =
-        checked.keyValid === true
-            ? {
-                  ...settings,
-                  effort: fitEffort(checked.models, settings.model, settings.effort),
-                  imageEffort: fitEffort(checked.models, settings.imageModel, settings.imageEffort),
-              }
-            : settings;
-    return new OpenCodeClient({ apiKey, settings: fitted });
+    const notes = [];
+    let fitted = settings;
+    if (checked.keyValid === true) {
+        // Drop a reasoning level the chosen model does not offer (the saved default "low" may not exist for every model)
+        fitted = {
+            ...settings,
+            effort: fitEffort(checked.models, settings.model, settings.effort),
+            imageEffort: fitEffort(checked.models, settings.imageModel, settings.imageEffort),
+        };
+        // A backup model this key cannot use would only fail at the worst moment, so it is switched off up front
+        if (fitted.fallbackModel && !checked.models.some(m => m.id === fitted.fallbackModel)) {
+            notes.push(
+                `Backup model ${fitted.fallbackModel} is not enabled for this key, so there is no backup. Enable it in the OpenCode console or pick another.`
+            );
+            fitted = { ...fitted, fallbackModel: '' };
+        }
+    }
+    const client = new OpenCodeClient({ apiKey, settings: fitted, models: checked.keyValid === true ? checked.models : [] });
+    client.notes = notes;
+    return client;
 }
 
 function fitEffort(models, modelId, effort) {
@@ -302,4 +477,17 @@ function setupOpencodeIpcHandlers() {
     ipcMain.handle('opencode-models', (event, apiKey, plan) => listModels(normalizeKey(apiKey) || undefined, PLANS[plan] ? plan : DEFAULT_PLAN));
 }
 
-module.exports = { DEFAULT_MODEL, DEFAULT_EFFORT, DEFAULT_PLAN, normalizeSettings, normalizeKey, createClient, listModels, setupOpencodeIpcHandlers };
+module.exports = {
+    DEFAULT_MODEL,
+    DEFAULT_FALLBACK_MODEL,
+    DEFAULT_EFFORT,
+    DEFAULT_PLAN,
+    normalizeSettings,
+    normalizeKey,
+    createClient,
+    listModels,
+    setupOpencodeIpcHandlers,
+    // exported for tests
+    classify,
+    OpenCodeClient,
+};
