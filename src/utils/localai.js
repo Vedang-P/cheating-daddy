@@ -603,7 +603,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         llmBackend = backend;
         initializationController = new AbortController();
         llamaCacheSnapshot = getDirectoryEntries(path.join(getModelsDirectory(), 'llama'));
-        currentSystemPrompt = getSystemPrompt(profile, customPrompt, false);
+        currentSystemPrompt = getSystemPrompt(profile, customPrompt, false, require('../storage').getPreferences().responseDetail);
         llamaModel = model;
 
         if (backend === 'opencode') {

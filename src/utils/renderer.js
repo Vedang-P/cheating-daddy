@@ -508,6 +508,23 @@ function setupWindowsLoopbackProcessing() {
     audioProcessor.connect(audioContext.destination);
 }
 
+// Screenshot quality levels: the widest the image may be (never enlarged) and its JPEG compression.
+// The labels in Settings show the same widths, so keep them in sync (CustomizeView.js).
+const QUALITY_PRESETS = {
+    high: { maxWidth: 1920, jpeg: 0.85 },
+    medium: { maxWidth: 1280, jpeg: 0.7 },
+    low: { maxWidth: 854, jpeg: 0.5 },
+};
+
+function getQualityPreset(quality) {
+    return QUALITY_PRESETS[quality] || QUALITY_PRESETS.medium;
+}
+
+function fitWidth(srcW, srcH, maxWidth) {
+    if (srcW <= maxWidth) return { width: srcW, height: srcH };
+    return { width: maxWidth, height: Math.round(srcH * (maxWidth / srcW)) };
+}
+
 async function captureScreenshot(imageQuality = 'medium', isManual = false) {
     console.log(`Capturing ${isManual ? 'manual' : 'automated'} screenshot...`);
     if (!mediaStream) return;
@@ -538,7 +555,11 @@ async function captureScreenshot(imageQuality = 'medium', isManual = false) {
         return;
     }
 
-    offscreenContext.drawImage(hiddenVideo, 0, 0, offscreenCanvas.width, offscreenCanvas.height);
+    const preset = getQualityPreset(imageQuality);
+    const { width: autoW, height: autoH } = fitWidth(hiddenVideo.videoWidth, hiddenVideo.videoHeight, preset.maxWidth);
+    offscreenCanvas.width = autoW;
+    offscreenCanvas.height = autoH;
+    offscreenContext.drawImage(hiddenVideo, 0, 0, autoW, autoH);
 
     // Check if image was drawn properly by sampling a pixel
     const imageData = offscreenContext.getImageData(0, 0, 1, 1);
@@ -551,20 +572,7 @@ async function captureScreenshot(imageQuality = 'medium', isManual = false) {
         console.warn('Screenshot appears to be blank/black');
     }
 
-    let qualityValue;
-    switch (imageQuality) {
-        case 'high':
-            qualityValue = 0.9;
-            break;
-        case 'medium':
-            qualityValue = 0.7;
-            break;
-        case 'low':
-            qualityValue = 0.5;
-            break;
-        default:
-            qualityValue = 0.7; // Default to medium
-    }
+    const qualityValue = preset.jpeg;
 
     offscreenCanvas.toBlob(
         async blob => {
@@ -640,34 +648,13 @@ async function captureManualScreenshot(imageQuality = null) {
         return;
     }
 
-    // Downscale to max 1280px wide for faster transfer — vision models don't need 4K
-    const MAX_WIDTH = 1280;
-    const srcW = hiddenVideo.videoWidth;
-    const srcH = hiddenVideo.videoHeight;
-    let destW = srcW;
-    let destH = srcH;
-    if (srcW > MAX_WIDTH) {
-        destW = MAX_WIDTH;
-        destH = Math.round(srcH * (MAX_WIDTH / srcW));
-    }
+    const manualPreset = getQualityPreset(quality);
+    const { width: destW, height: destH } = fitWidth(hiddenVideo.videoWidth, hiddenVideo.videoHeight, manualPreset.maxWidth);
     offscreenCanvas.width = destW;
     offscreenCanvas.height = destH;
     offscreenContext.drawImage(hiddenVideo, 0, 0, destW, destH);
 
-    let qualityValue;
-    switch (quality) {
-        case 'high':
-            qualityValue = 0.85;
-            break;
-        case 'medium':
-            qualityValue = 0.6;
-            break;
-        case 'low':
-            qualityValue = 0.4;
-            break;
-        default:
-            qualityValue = 0.6;
-    }
+    const qualityValue = manualPreset.jpeg;
 
     offscreenCanvas.toBlob(
         async blob => {

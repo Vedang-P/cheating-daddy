@@ -177,6 +177,7 @@ export class CustomizeView extends LitElement {
 
     static properties = {
         selectedProfile: { type: String },
+        responseDetail: { type: String },
         selectedLanguage: { type: String },
         selectedImageQuality: { type: String },
         layoutMode: { type: String },
@@ -198,6 +199,7 @@ export class CustomizeView extends LitElement {
     constructor() {
         super();
         this.selectedProfile = 'interview';
+        this.responseDetail = 'brief';
         this.selectedLanguage = 'en-US';
         this.selectedImageQuality = 'medium';
         this.layoutMode = 'normal';
@@ -232,6 +234,7 @@ export class CustomizeView extends LitElement {
             this.audioMode = prefs.audioMode ?? 'speaker_only';
             this.customPrompt = prefs.customPrompt ?? '';
             this.theme = prefs.theme ?? 'dark';
+            this.responseDetail = ['brief', 'balanced', 'detailed'].includes(prefs.responseDetail) ? prefs.responseDetail : 'brief';
             if (keybinds) {
                 this.keybinds = { ...this.getDefaultKeybinds(), ...keybinds };
             }
@@ -567,6 +570,30 @@ export class CustomizeView extends LitElement {
         }
     }
 
+    async handleResponseDetailSelect(e) {
+        this.responseDetail = e.target.value;
+        await cheatingDaddy.storage.updatePreference('responseDetail', this.responseDetail);
+    }
+
+    renderAnswerSection() {
+        return html`
+            <section class="surface">
+                <div class="surface-title">Answers</div>
+                <div class="form-grid">
+                    <div class="form-group">
+                        <label class="form-label">Response length</label>
+                        <select class="control" .value=${this.responseDetail} @change=${this.handleResponseDetailSelect}>
+                            <option value="brief">Brief (1-3 sentences)</option>
+                            <option value="balanced">Balanced (a short paragraph)</option>
+                            <option value="detailed">Detailed (full explanation)</option>
+                        </select>
+                        <div class="form-hint">Applies the next time you start a session.</div>
+                    </div>
+                </div>
+            </section>
+        `;
+    }
+
     renderAudioSection() {
         return html`
             <section class="surface">
@@ -580,15 +607,19 @@ export class CustomizeView extends LitElement {
                             <option value="both">Both Speaker and Microphone</option>
                         </select>
                     </div>
-                    ${this.audioMode !== 'speaker_only' ? html`
-                        <div class="warning-callout">May cause unexpected behavior. Only change this if you know what you're doing.</div>
-                    ` : ''}
+                    ${
+                        this.audioMode !== 'speaker_only'
+                            ? html`
+                                  <div class="warning-callout">May cause unexpected behavior. Only change this if you know what you're doing.</div>
+                              `
+                            : ''
+                    }
                     <div class="form-group">
                         <label class="form-label">Image Quality</label>
                         <select class="control" .value=${this.selectedImageQuality} @change=${this.handleImageQualitySelect}>
-                            <option value="high">High Quality</option>
-                            <option value="medium">Medium Quality</option>
-                            <option value="low">Low Quality</option>
+                            <option value="high">High - up to 1920 px wide (sharpest, slowest)</option>
+                            <option value="medium">Medium - up to 1280 px wide</option>
+                            <option value="low">Low - up to 854 px wide (fastest)</option>
                         </select>
                     </div>
                 </div>
@@ -662,20 +693,22 @@ export class CustomizeView extends LitElement {
         return html`
             <section class="surface">
                 <div class="surface-title">Keyboard Shortcuts</div>
-                ${this.getKeybindActions().map(action => html`
-                    <div class="keybind-row">
-                        <span class="keybind-name">${action.name}</span>
-                        <input
-                            type="text"
-                            class="control keybind-input"
-                            .value=${this.keybinds[action.key]}
-                            data-action=${action.key}
-                            @keydown=${this.handleKeybindInput}
-                            @focus=${this.handleKeybindFocus}
-                            readonly
-                        />
-                    </div>
-                `)}
+                ${this.getKeybindActions().map(
+                    action => html`
+                        <div class="keybind-row">
+                            <span class="keybind-name">${action.name}</span>
+                            <input
+                                type="text"
+                                class="control keybind-input"
+                                .value=${this.keybinds[action.key]}
+                                data-action=${action.key}
+                                @keydown=${this.handleKeybindInput}
+                                @focus=${this.handleKeybindFocus}
+                                readonly
+                            />
+                        </div>
+                    `
+                )}
                 <div style="margin-top: var(--space-sm);">
                     <button class="control" style="width:auto;padding:8px 10px;" @click=${this.resetKeybinds}>Reset to defaults</button>
                 </div>
@@ -695,9 +728,11 @@ export class CustomizeView extends LitElement {
                         ${this.isClearing ? 'Clearing...' : 'Delete all data'}
                     </button>
                 </div>
-                ${this.clearStatusMessage ? html`
-                    <div class="status ${this.clearStatusType === 'success' ? 'success' : 'error'}">${this.clearStatusMessage}</div>
-                ` : ''}
+                ${
+                    this.clearStatusMessage
+                        ? html` <div class="status ${this.clearStatusType === 'success' ? 'success' : 'error'}">${this.clearStatusMessage}</div> `
+                        : ''
+                }
             </section>
         `;
     }
@@ -707,11 +742,8 @@ export class CustomizeView extends LitElement {
             <div class="unified-page">
                 <div class="unified-wrap">
                     <div class="page-title">Settings</div>
-                    ${this.renderAudioSection()}
-                    ${this.renderLanguageSection()}
-                    ${this.renderAppearanceSection()}
-                    ${this.renderKeyboardSection()}
-                    ${this.renderPrivacySection()}
+                    ${this.renderAnswerSection()} ${this.renderAudioSection()} ${this.renderLanguageSection()} ${this.renderAppearanceSection()}
+                    ${this.renderKeyboardSection()} ${this.renderPrivacySection()}
                 </div>
             </div>
         `;

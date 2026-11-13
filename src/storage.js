@@ -27,6 +27,7 @@ const DEFAULT_PREFERENCES = {
     selectedLanguage: 'en-US',
     selectedScreenshotInterval: '5',
     selectedImageQuality: 'medium',
+    responseDetail: 'brief',
     advancedMode: false,
     audioMode: 'speaker_only',
     fontSize: 'medium',

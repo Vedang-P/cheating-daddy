@@ -42,6 +42,19 @@ function createWindow(sendToRenderer, geminiSessionRef) {
         { useSystemPicker: true }
     );
 
+    // Zoom shortcuts. The default menu only zooms in on Ctrl+Shift+=, so plain Ctrl+= (the "+" key without Shift) did nothing.
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+        if (input.type !== 'keyDown' || !input.control || input.alt) return;
+        const wc = mainWindow.webContents;
+        let level = null;
+        if (input.key === '+' || input.key === '=' || input.code === 'NumpadAdd') level = wc.getZoomLevel() + 0.5;
+        else if (input.key === '-' || input.key === '_' || input.code === 'NumpadSubtract') level = wc.getZoomLevel() - 0.5;
+        else if (input.key === '0' || input.code === 'Numpad0') level = 0;
+        if (level === null) return;
+        event.preventDefault();
+        wc.setZoomLevel(Math.max(-3, Math.min(5, level)));
+    });
+
     mainWindow.setContentProtection(true);
     if (process.platform === 'win32') {
         mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });

@@ -214,9 +214,15 @@ function buildSystemPrompt(promptParts, customPrompt = '', googleSearchEnabled =
     return sections.join('');
 }
 
-function getSystemPrompt(profile, customPrompt = '', googleSearchEnabled = true) {
+// The profile prompts above all ask for 1-3 sentence answers. These replace that when the user wants longer ones.
+const DETAIL_OVERRIDES = {
+    balanced: `\n\nRESPONSE LENGTH (overrides every earlier instruction to be short): answer in a short paragraph of about 3-6 sentences that covers the key points, still ready to speak aloud.`,
+    detailed: `\n\nRESPONSE LENGTH (overrides every earlier instruction to be short or concise): give thorough, detailed answers. Explain the reasoning, give concrete examples, and structure longer answers with markdown headings or bullets. Use as much length as the question deserves (typically 150-400 words), and keep it ready to speak aloud.`,
+};
+
+function getSystemPrompt(profile, customPrompt = '', googleSearchEnabled = true, detail = 'brief') {
     const promptParts = profilePrompts[profile] || profilePrompts.interview;
-    return buildSystemPrompt(promptParts, customPrompt, googleSearchEnabled);
+    return buildSystemPrompt(promptParts, customPrompt, googleSearchEnabled) + (DETAIL_OVERRIDES[detail] || '');
 }
 
 module.exports = {
