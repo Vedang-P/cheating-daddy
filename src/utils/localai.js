@@ -45,73 +45,259 @@ let claudeSettings = null; // { model, effort, imageModel, imageEffort }
 let initializationController = null;
 let llamaCacheSnapshot = new Set();
 
-let isSpeaking = false;
-let speechBuffers = [];
-let silenceFrameCount = 0;
-let speechFrameCount = 0;
+// ── Live audio pipeline: the interviewer's speech -> text -> model ──
+//
+// Audio arrives as 0.1 s frames. While someone talks, their speech is cut into segments at natural pauses and each
+// segment is transcribed right away, one after another, so when they stop only the last few seconds are left to do.
+//   - 1 s of quiet ends an utterance: its text is sent to the model.
+//   - A monologue is also sent every PERIODIC_SEND_BYTES of speech, so an answer never waits for a pause that never comes.
+//   - Whisper gets one request at a time. Real transcriptions always go first; the live preview of the words being
+//     spoken only runs when Whisper has nothing else to do. Every request has a timeout.
+//   - If Whisper falls behind the speaker (a model that is too slow for this computer), it is switched to a faster
+//     model that is already downloaded, and the user is told.
+//   - A question heard while an answer is still being written waits for that answer instead of writing over it.
 
-const VAD_MODES = {
-    NORMAL: { energyThreshold: 0.01, speechFramesRequired: 3, silenceFramesRequired: 30 },
-    LOW_BITRATE: { energyThreshold: 0.008, speechFramesRequired: 4, silenceFramesRequired: 35 },
-    AGGRESSIVE: { energyThreshold: 0.015, speechFramesRequired: 2, silenceFramesRequired: 20 },
-    VERY_AGGRESSIVE: { energyThreshold: 0.02, speechFramesRequired: 2, silenceFramesRequired: 10 }, // frames are 0.1 s: 1 s of quiet ends a sentence
-};
+const FRAME_BYTES = 3200; // 0.1 s of 16 kHz PCM16
+const SECOND_BYTES = 32000;
+const START_FRAMES = 2; // 0.2 s of voice starts an utterance
+const PREROLL_FRAMES = 3; // keep 0.3 s from before the voice was detected, so the first syllable is not cut off
+const SOFT_PAUSE_FRAMES = 3; // 0.3 s of quiet: a natural break
+const END_FRAMES = 10; // 1 s of quiet ends the utterance
+const KEEP_TAIL_FRAMES = 3; // keep 0.3 s of the trailing quiet
+const SOFT_CUT_MIN_BYTES = 6 * SECOND_BYTES; // only cut a segment at a pause once it is 6 s long (short pieces lose context)
+const HARD_CUT_BYTES = 12 * SECOND_BYTES; // a segment never grows past 12 s (Whisper's window is 14 s in fast mode)
+const HARD_CUT_SEARCH_FRAMES = 30; // the hard cut goes at the quietest moment of the last 3 s
+const PERIODIC_SEND_BYTES = 20 * SECOND_BYTES; // a monologue is sent to the model after every 20 s of speech
+const MIN_UTTERANCE_BYTES = 16000; // under 0.5 s is a click or a cough, not a question
+const INTERIM_EVERY_BYTES = SECOND_BYTES; // live preview at most once per second of new speech
+const INTERIM_MAX_BYTES = 8 * SECOND_BYTES; // the preview only looks at the newest 8 s
+const SLOW_WHISPER_MS = 4000; // Whisper taking longer than this, and longer than the audio itself, for a piece of speech means it cannot keep up
+const NOISE_WINDOW = 100; // frames (10 s) used to estimate the background noise level
 
-let vadConfig = VAD_MODES.VERY_AGGRESSIVE;
+// Energy thresholds, relative to the background noise so a call with a noisy line still finds the pauses
+const MIN_START_RMS = 0.015;
+const MIN_STAY_RMS = 0.009;
 
-// Live view of what is going into the model. stage: hearing | transcribing | heard | sent | done | error | notice
-const INTERIM_EVERY_BYTES = 32000; // every 1 s of 16 kHz PCM16 audio
-const INTERIM_MIN_BYTES = 16000; // 0.5 s
-const SPECULATE_AFTER_SILENCE_FRAMES = 3; // after 0.3 s of quiet, start transcribing the sentence that just ended
-let speechId = 0;
-let interimInFlight = false;
-let interimBytes = 0;
-let interimNotBefore = 0;
-let speculation = null; // { id, promise }: the transcript of the finished sentence, started before the silence gap is over
+let pipelineGen = 0; // bumped when a session closes, so late results from the old one are ignored
+const vad = { speaking: false, speechRun: 0, quietRun: 0, preroll: [], noise: [] };
+let seg = null; // the open segment: { frames: [{ buf, rms }], bytes, voiced, sinceInterim }
+let utt = null; // the utterance being heard: { id, parts: [{ promise, text }], bytes }
+let spec = null; // early transcript of a short segment, started at the first pause: { job, frames }
+let uttCounter = 0;
+let utteranceChain = Promise.resolve(); // utterances are finished in the order they were spoken
+let pendingQuestion = '';
+let questionLoop = null;
 
-// When Whisper is started with a limited audio window (see startWhisperServer) it handles at most this much audio at once;
-// longer speech is cut into pieces below it.
-const WHISPER_WINDOW_BYTES = 16000 * 2 * 14; // 14 s of 16 kHz PCM16
-let whisperWindowLimited = false;
+function resetPipeline() {
+    pipelineGen += 1;
+    Object.assign(vad, { speaking: false, speechRun: 0, quietRun: 0, preroll: [], noise: [] });
+    seg = null;
+    utt = null;
+    spec = null;
+    utteranceChain = Promise.resolve();
+    pendingQuestion = '';
+    questionLoop = null;
+    frameRemainder = Buffer.alloc(0);
+    for (const job of whisperQueue.splice(0)) job.cancel();
+    whisperSlowCount = 0;
+    whisperSwitching = null;
+}
 
 function live(stage, text = '', extra = {}) {
     sendToRenderer('live-input', { stage, text, ts: Date.now(), ...extra });
 }
 
-// Re-transcribes the speech captured so far so the interviewer's words show up while they are still talking
-async function emitInterim() {
-    if (interimInFlight || !whisperBaseUrl || !isSpeaking || Date.now() < interimNotBefore) return;
-    let pcm = Buffer.concat(speechBuffers);
-    if (pcm.length < INTERIM_MIN_BYTES) return;
-    // the newest words are what matters on screen
-    if (whisperWindowLimited && pcm.length > WHISPER_WINDOW_BYTES) pcm = pcm.subarray(pcm.length - WHISPER_WINDOW_BYTES);
-    interimInFlight = true;
-    const id = speechId;
-    const startedAt = Date.now();
+// ── Whisper: one request at a time ──
+
+let whisperWindowLimited = false; // fast mode: Whisper handles at most 14 s per request
+let whisperSetup = null; // { executablePath, modelPath, model }
+const whisperQueue = [];
+let whisperBusy = false;
+let whisperSlowCount = 0;
+let whisperSwitching = null;
+let lastWhisperMs = 0;
+
+class TranscriptionCancelled extends Error {}
+
+// kind: 'final' (part of what is sent to the model) or 'interim' (live preview, dropped whenever there is real work)
+function queueTranscription(pcm, kind) {
+    const job = { pcm, kind, queuedAt: Date.now(), cancelled: false, gen: pipelineGen };
+    job.promise = new Promise((resolve, reject) => {
+        job.resolve = resolve;
+        job.reject = reject;
+    });
+    job.promise.catch(() => {}); // a failure is handled where the result is used
+    job.cancel = () => {
+        if (job.cancelled) return;
+        job.cancelled = true;
+        job.reject(new TranscriptionCancelled('cancelled'));
+    };
+    if (kind === 'interim') {
+        for (const old of whisperQueue.filter(j => j.kind === 'interim')) {
+            old.cancel();
+            whisperQueue.splice(whisperQueue.indexOf(old), 1);
+        }
+    }
+    whisperQueue.push(job);
+    pumpWhisper();
+    return job;
+}
+
+function queuedFinalBytes() {
+    return whisperQueue.filter(j => j.kind === 'final' && !j.cancelled).reduce((n, j) => n + j.pcm.length, 0);
+}
+
+async function pumpWhisper() {
+    if (whisperBusy) return;
+    whisperBusy = true;
     try {
-        const text = await transcribeChunk(pcm);
-        if (isLocalActive && id === speechId && isSpeaking && text) live('hearing', text);
-    } catch {
-        // interim text is best effort; the final transcription reports real errors
+        while (whisperQueue.length) {
+            if (whisperSwitching) await whisperSwitching;
+            const index = whisperQueue.findIndex(j => j.kind === 'final');
+            const job = whisperQueue.splice(index === -1 ? 0 : index, 1)[0];
+            if (job.cancelled || job.gen !== pipelineGen) continue;
+            const started = Date.now();
+            try {
+                const text = await transcribeChunk(job.pcm);
+                lastWhisperMs = Date.now() - started;
+                job.resolve(text);
+            } catch (error) {
+                job.reject(error);
+            }
+            if (job.kind === 'final' && job.gen === pipelineGen) checkWhisperKeepsUp(Date.now() - started, (job.pcm.length / SECOND_BYTES) * 1000);
+        }
     } finally {
-        interimInFlight = false;
-        // Whisper handles one request at a time. Wait as long again as this one took, so the preview never keeps it
-        // busy more than half the time and the real transcription is never stuck behind it for long.
-        interimNotBefore = Date.now() + (Date.now() - startedAt);
+        whisperBusy = false;
     }
 }
 
-// The transcript of the sentence that has just ended, started early (see processVad) so it is usually ready
-// the moment the silence gap is over.
-function startSpeculation() {
-    if (!whisperBaseUrl || speculation) return;
-    const pcm = Buffer.concat(speechBuffers);
-    if (pcm.length < 16000) return;
-    const promise = transcribeAudio(pcm);
-    promise.catch(() => {}); // a failure is handled where the result is used
-    speculation = { id: speechId, promise };
+// A model that is slower than the speaker builds an ever-growing backlog: questions arrive minutes late.
+// Two slow segments in a row switch Whisper to the fastest model already on disk.
+function checkWhisperKeepsUp(lagMs, audioMs) {
+    if (lagMs < SLOW_WHISPER_MS || lagMs < audioMs * 0.8) {
+        whisperSlowCount = 0;
+        return;
+    }
+    whisperSlowCount += 1;
+    console.warn(
+        `[LocalAI] Whisper is slow: ${Math.round(lagMs / 100) / 10}s for ${Math.round(audioMs / 100) / 10}s of speech (${whisperSlowCount})`
+    );
+    if (whisperSlowCount >= 2 && !whisperSwitching) {
+        whisperSwitching = switchToFasterWhisper(lagMs).finally(() => {
+            whisperSwitching = null;
+        });
+    }
 }
+
+const WHISPER_SPEED_ORDER = ['tiny.en', 'tiny', 'base.en', 'base', 'small.en', 'small', 'medium.en', 'medium'];
+
+async function switchToFasterWhisper(lagMs, atStartup = false) {
+    if (!whisperSetup) return;
+    const current = WHISPER_SPEED_ORDER.indexOf(whisperSetup.model);
+    const dir = path.dirname(whisperSetup.modelPath);
+    const faster = WHISPER_SPEED_ORDER.filter((name, i) => (current === -1 || i < current) && fs.existsSync(path.join(dir, `ggml-${name}.bin`)));
+    if (!faster.length) {
+        if (!whisperSetup.warned) live('notice', `Transcription is slow on this computer (${Math.round(lagMs / 1000)} s per piece of speech).`);
+        whisperSetup.warned = true;
+        return;
+    }
+    const next = faster[0];
+    const gen = pipelineGen;
+    const oldProcess = whisperProcess;
+    try {
+        sendToRenderer('update-status', `Switching Whisper to ${next}...`);
+        const started = await launchWhisper(whisperSetup.executablePath, path.join(dir, `ggml-${next}.bin`));
+        if (gen !== pipelineGen || (!atStartup && !isLocalActive)) {
+            stopNativeServer(started.process);
+            return;
+        }
+        const from = whisperSetup.model;
+        stopNativeServer(oldProcess);
+        whisperProcess = started.process;
+        whisperBaseUrl = started.url;
+        whisperWindowLimited = started.fast;
+        lastWhisperMs = started.probeMs;
+        whisperSetup = { ...whisperSetup, modelPath: path.join(dir, `ggml-${next}.bin`), model: next };
+        whisperSlowCount = 0;
+        console.log(`[LocalAI] Whisper switched from ${from} to ${next}`);
+        live(
+            'notice',
+            `Whisper ${from} is too slow on this computer (${Math.round(lagMs / 1000)} s per piece of speech), so this session switched to ${next} to keep answers live. You can change the model in Settings.`
+        );
+    } catch (error) {
+        console.warn('[LocalAI] Could not switch Whisper model:', error.message);
+    }
+}
+
+function createWavBuffer(pcm16Buffer) {
+    const header = Buffer.alloc(44);
+    const byteRate = 16000 * 2;
+
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + pcm16Buffer.length, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(1, 22);
+    header.writeUInt32LE(16000, 24);
+    header.writeUInt32LE(byteRate, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(pcm16Buffer.length, 40);
+
+    return Buffer.concat([header, pcm16Buffer]);
+}
+
+// Whisper's typical inventions on noise or silence
+const NON_SPEECH = /\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪+/g;
+const FILLER_ONLY = /^(?:thank you\.?|thanks for watching[.!]?|you\.?|bye\.?|okay\.?|so\.?|um\.?|uh\.?|[.,!?\s-]*)$/i;
+
+function cleanTranscript(text) {
+    const cleaned = String(text || '')
+        .replace(NON_SPEECH, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return FILLER_ONLY.test(cleaned) ? '' : cleaned;
+}
+
+async function transcribeChunk(pcm16kBuffer, baseUrl = whisperBaseUrl) {
+    if (!baseUrl) {
+        throw new Error('Whisper server is not running');
+    }
+
+    const wavBuffer = createWavBuffer(pcm16kBuffer);
+    const formData = new FormData();
+    formData.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'speech.wav');
+    formData.append('response_format', 'json');
+    formData.append('temperature', '0.0');
+    formData.append('language', 'en');
+
+    // Generous, but never forever: a stuck Whisper must not leave the window on "Transcribing..."
+    const seconds = pcm16kBuffer.length / SECOND_BYTES;
+    const response = await fetch(`${baseUrl}/inference`, {
+        method: 'POST',
+        body: formData,
+        signal: AbortSignal.timeout(Math.round(30000 + seconds * 4000)),
+    }).catch(error => {
+        throw new Error(error.name === 'TimeoutError' ? 'Whisper took too long to answer' : error.message);
+    });
+
+    if (!response.ok) {
+        throw new Error(`Whisper server returned HTTP ${response.status}`);
+    }
+
+    const result = await response.json();
+    const text = cleanTranscript(result.text);
+    console.log('[LocalAI] Transcription:', text);
+    return text;
+}
+
+// ── Voice activity: frames -> segments -> utterances ──
+
 let resampleRemainder = Buffer.alloc(0);
+let frameRemainder = Buffer.alloc(0); // audio that does not fill a whole 0.1 s frame yet
 
 function resample24kTo16k(inputBuffer) {
     const combined = Buffer.concat([resampleRemainder, inputBuffer]);
@@ -137,7 +323,7 @@ function resample24kTo16k(inputBuffer) {
 }
 
 function calculateRms(pcm16Buffer) {
-    const samples = pcm16Buffer.length / 2;
+    const samples = Math.floor(pcm16Buffer.length / 2);
     if (samples === 0) return 0;
 
     let sumSquares = 0;
@@ -149,180 +335,261 @@ function calculateRms(pcm16Buffer) {
     return Math.sqrt(sumSquares / samples);
 }
 
-function processVad(pcm16kBuffer) {
-    const rms = calculateRms(pcm16kBuffer);
-    const isVoice = rms > vadConfig.energyThreshold;
+// Background level = the quietest 10% of the last 10 s. Gaps between words keep it low while someone talks;
+// a constantly noisy line raises it, so the pauses in that speech are still found.
+function noiseLevel() {
+    if (vad.noise.length < 20) return 0.004;
+    const sorted = [...vad.noise].sort((a, b) => a - b);
+    return Math.min(0.05, sorted[Math.floor(sorted.length * 0.1)]);
+}
 
-    if (isVoice) {
-        speechFrameCount += 1;
-        silenceFrameCount = 0;
-        // The speaker carried on after a short pause: the early transcript is of an unfinished sentence, so it is discarded
-        if (speculation) speculation = null;
+function newSegment(frames = []) {
+    return { frames, bytes: frames.reduce((n, f) => n + f.buf.length, 0), voiced: frames.filter(f => f.voice).length, sinceInterim: 0 };
+}
 
-        if (!isSpeaking && speechFrameCount >= vadConfig.speechFramesRequired) {
-            isSpeaking = true;
-            speechBuffers = [];
-            speechId += 1;
-            interimBytes = 0;
-            console.log('[LocalAI] Speech started (RMS:', rms.toFixed(4), ')');
-            sendToRenderer('update-status', 'Listening... (speech detected)');
-            live('hearing', '');
+function segmentPcm(frames) {
+    return Buffer.concat(frames.map(f => f.buf));
+}
+
+function processFrame(buf) {
+    const rms = calculateRms(buf);
+    vad.noise.push(rms);
+    if (vad.noise.length > NOISE_WINDOW) vad.noise.shift();
+    const noise = noiseLevel();
+    const startRms = Math.max(MIN_START_RMS, noise * 3.5);
+    const stayRms = Math.max(MIN_STAY_RMS, noise * 2.2);
+    const frame = { buf: Buffer.from(buf), rms, voice: rms > (vad.speaking ? stayRms : startRms) };
+
+    if (!vad.speaking) {
+        vad.preroll.push(frame);
+        if (vad.preroll.length > PREROLL_FRAMES + START_FRAMES) vad.preroll.shift();
+        vad.speechRun = frame.voice ? vad.speechRun + 1 : 0;
+        if (vad.speechRun >= START_FRAMES) startUtterance(rms);
+        return;
+    }
+
+    seg.frames.push(frame);
+    seg.bytes += frame.buf.length;
+    seg.sinceInterim += frame.buf.length;
+
+    if (frame.voice) {
+        seg.voiced += 1;
+        vad.quietRun = 0;
+        // the speaker carried on: the early transcript was of an unfinished sentence
+        if (spec) {
+            spec.job.cancel();
+            spec = null;
         }
     } else {
-        silenceFrameCount += 1;
-        speechFrameCount = 0;
-
-        if (isSpeaking && silenceFrameCount === SPECULATE_AFTER_SILENCE_FRAMES) startSpeculation();
-
-        if (isSpeaking && silenceFrameCount >= vadConfig.silenceFramesRequired) {
-            isSpeaking = false;
-            const audioData = Buffer.concat(speechBuffers);
-            speechBuffers = [];
-            // The early transcript only counts if nothing but silence has been heard since it was started
-            const early = speculation && speculation.id === speechId ? speculation.promise : null;
-            speculation = null;
-            console.log('[LocalAI] Speech ended, accumulated', audioData.length, 'bytes', early ? '(transcript already under way)' : '');
-            sendToRenderer('update-status', 'Transcribing...');
-            live('transcribing');
-            handleSpeechEnd(audioData, early);
+        vad.quietRun += 1;
+        if (vad.quietRun === SOFT_PAUSE_FRAMES) {
+            if (seg.bytes >= SOFT_CUT_MIN_BYTES) cutSegment(seg.frames.length);
+            else if (seg.voiced > 0 && seg.bytes >= MIN_UTTERANCE_BYTES) {
+                // start on the text now; if the quiet lasts it is the last piece of the question, ready early
+                spec = { job: queueTranscription(segmentPcm(seg.frames), 'final'), frames: seg.frames.length };
+            }
+        }
+        if (vad.quietRun >= END_FRAMES) {
+            endUtterance();
             return;
         }
     }
 
-    if (isSpeaking) {
-        speechBuffers.push(Buffer.from(pcm16kBuffer));
-        // measured in captured audio, not wall-clock time, so it behaves the same however the chunks arrive
-        interimBytes += pcm16kBuffer.length;
-        if (interimBytes >= INTERIM_EVERY_BYTES) {
-            interimBytes = 0;
-            emitInterim();
-        }
-    }
-}
-
-function createWavBuffer(pcm16Buffer) {
-    const header = Buffer.alloc(44);
-    const byteRate = 16000 * 2;
-
-    header.write('RIFF', 0);
-    header.writeUInt32LE(36 + pcm16Buffer.length, 4);
-    header.write('WAVE', 8);
-    header.write('fmt ', 12);
-    header.writeUInt32LE(16, 16);
-    header.writeUInt16LE(1, 20);
-    header.writeUInt16LE(1, 22);
-    header.writeUInt32LE(16000, 24);
-    header.writeUInt32LE(byteRate, 28);
-    header.writeUInt16LE(2, 32);
-    header.writeUInt16LE(16, 34);
-    header.write('data', 36);
-    header.writeUInt32LE(pcm16Buffer.length, 40);
-
-    return Buffer.concat([header, pcm16Buffer]);
-}
-
-// Cuts audio that is longer than Whisper's window into pieces, each ending at the quietest moment near the limit
-function splitForWhisper(pcm) {
-    if (!whisperWindowLimited || pcm.length <= WHISPER_WINDOW_BYTES) return [pcm];
-    const FRAME = 3200; // 0.1 s
-    const pieces = [];
-    let start = 0;
-    while (pcm.length - start > WHISPER_WINDOW_BYTES) {
-        const windowEnd = start + WHISPER_WINDOW_BYTES;
-        let cut = windowEnd;
+    if (seg.bytes >= HARD_CUT_BYTES) {
+        // no pause long enough: cut at the quietest moment of the last few seconds
+        const from = Math.max(1, seg.frames.length - HARD_CUT_SEARCH_FRAMES);
+        let cut = seg.frames.length;
         let quietest = Infinity;
-        for (let p = windowEnd - 4 * 32000; p + FRAME <= windowEnd; p += FRAME) {
-            const rms = calculateRms(pcm.subarray(p, p + FRAME));
-            if (rms < quietest) {
-                quietest = rms;
-                cut = p + FRAME / 2;
+        for (let i = from; i < seg.frames.length; i++) {
+            if (seg.frames[i].rms < quietest) {
+                quietest = seg.frames[i].rms;
+                cut = i + 1;
             }
         }
-        pieces.push(pcm.subarray(start, cut));
-        start = cut;
+        cutSegment(cut);
     }
-    pieces.push(pcm.subarray(start));
-    return pieces;
+
+    if (seg.sinceInterim >= INTERIM_EVERY_BYTES) {
+        seg.sinceInterim = 0;
+        requestInterim();
+    }
 }
 
-async function transcribeAudio(pcm16kBuffer) {
+function startUtterance(rms) {
+    vad.speaking = true;
+    vad.quietRun = 0;
+    vad.speechRun = 0;
+    seg = newSegment(vad.preroll.splice(0));
+    utt = { id: ++uttCounter, parts: [], bytes: 0 };
+    console.log('[LocalAI] Speech started (RMS:', rms.toFixed(4), ')');
+    sendToRenderer('update-status', 'Listening... (speech detected)');
+    live('hearing', '');
+}
+
+// What has been transcribed of the current utterance so far, in order
+function committedText(u) {
     const texts = [];
-    for (const piece of splitForWhisper(pcm16kBuffer)) {
-        const text = await transcribeChunk(piece);
-        if (text) texts.push(text);
+    for (const part of u.parts) {
+        if (part.text === undefined) break;
+        if (part.text) texts.push(part.text);
     }
-    return texts.join(' ').trim();
+    return texts.join(' ');
 }
 
-async function transcribeChunk(pcm16kBuffer) {
-    if (!whisperBaseUrl) {
-        throw new Error('Whisper server is not running');
-    }
-
-    const wavBuffer = createWavBuffer(pcm16kBuffer);
-    const formData = new FormData();
-    formData.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'speech.wav');
-    formData.append('response_format', 'json');
-    formData.append('temperature', '0.0');
-    formData.append('language', 'en');
-
-    const response = await fetch(`${whisperBaseUrl}/inference`, {
-        method: 'POST',
-        body: formData,
-    });
-
-    if (!response.ok) {
-        throw new Error(`Whisper server returned HTTP ${response.status}`);
-    }
-
-    const result = await response.json();
-    const text = result.text?.trim() || '';
-    console.log('[LocalAI] Transcription:', text);
-    return text;
-}
-
-async function handleSpeechEnd(audioData, earlyTranscript = null) {
-    if (!isLocalActive) return;
-
-    if (audioData.length < 16000) {
-        console.log('[LocalAI] Audio too short, skipping');
-        sendToRenderer('update-status', 'Listening...');
-        return;
-    }
-
-    let transcription = '';
-    try {
-        if (earlyTranscript) {
-            try {
-                transcription = await earlyTranscript;
-            } catch {
-                transcription = '';
+function addPart(u, job, bytes) {
+    const part = { promise: job.promise, text: undefined };
+    u.parts.push(part);
+    u.bytes += bytes;
+    const gen = pipelineGen;
+    job.promise.then(
+        text => {
+            part.text = text;
+            if (gen === pipelineGen && u === utt && vad.speaking) {
+                const shown = committedText(u);
+                if (shown) live('hearing', shown);
             }
+        },
+        () => {
+            part.text = '';
         }
-        // Nothing usable from the early attempt: transcribe the finished audio the normal way
-        if (!transcription || transcription.length < 2) transcription = await transcribeAudio(audioData);
-    } catch (error) {
-        console.error('[LocalAI] Transcription error:', error);
-        sendToRenderer('update-status', 'Transcription error: ' + error.message);
-        live('error', 'Transcription error: ' + error.message);
-        return;
-    }
+    );
+}
 
-    if (!transcription || transcription.length < 2) {
-        console.log('[LocalAI] Empty transcription, skipping');
+// Sends the first `count` frames of the open segment to Whisper; the rest stays open
+function cutSegment(count) {
+    const frames = seg.frames.slice(0, count);
+    const rest = seg.frames.slice(count);
+    if (frames.some(f => f.voice)) {
+        const pcm = segmentPcm(frames);
+        const job = spec && spec.frames === frames.length ? spec.job : queueTranscription(pcm, 'final');
+        if (spec && job !== spec.job) spec.job.cancel();
+        addPart(utt, job, pcm.length);
+    } else if (spec) {
+        spec.job.cancel();
+    }
+    spec = null;
+    seg = newSegment(rest);
+
+    // a long monologue: send what has been said so far and keep listening
+    if (utt.bytes >= PERIODIC_SEND_BYTES) {
+        const done = utt;
+        utt = { id: ++uttCounter, parts: [], bytes: 0 };
+        finishUtterance(done, true);
+    }
+}
+
+function endUtterance() {
+    vad.speaking = false;
+    vad.speechRun = 0;
+    // keep a little of the trailing quiet, drop the rest
+    const keep = seg.frames.length - (END_FRAMES - KEEP_TAIL_FRAMES);
+    const frames = seg.frames.slice(0, Math.max(0, keep));
+    const usable = frames.some(f => f.voice) && (utt.parts.length > 0 || segmentPcm(frames).length >= MIN_UTTERANCE_BYTES);
+    if (spec && usable && spec.frames <= seg.frames.length) {
+        // the early transcript covers exactly this audio (only quiet came after it)
+        addPart(utt, spec.job, segmentPcm(seg.frames.slice(0, spec.frames)).length);
+    } else {
+        spec?.job.cancel();
+        if (usable) addPart(utt, queueTranscription(segmentPcm(frames), 'final'), segmentPcm(frames).length);
+    }
+    spec = null;
+    seg = null;
+    const done = utt;
+    utt = null;
+    console.log('[LocalAI] Speech ended,', done.bytes, 'bytes in', done.parts.length, 'piece(s)');
+    if (!done.parts.length) {
         sendToRenderer('update-status', 'Listening...');
         live('done', '', { empty: true });
         return;
     }
-    live('heard', transcription);
+    sendToRenderer('update-status', 'Transcribing...');
+    live('transcribing', committedText(done));
+    finishUtterance(done, false);
+}
 
-    sendToRenderer('update-status', 'Generating response...');
-    try {
-        await sendToLlama(transcription);
-    } catch (error) {
-        // sendToLlama already put the failure in the status line; do not relabel it as a transcription problem
-        console.error('[LocalAI] Response error:', error);
+function finishUtterance(u, partial) {
+    const gen = pipelineGen;
+    utteranceChain = utteranceChain.then(async () => {
+        const results = await Promise.allSettled(u.parts.map(p => p.promise));
+        if (gen !== pipelineGen || !isLocalActive) return;
+        const text = results
+            .filter(r => r.status === 'fulfilled')
+            .map(r => r.value)
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+        const failure = results.find(r => r.status === 'rejected' && !(r.reason instanceof TranscriptionCancelled));
+        if (!text) {
+            if (failure) {
+                console.error('[LocalAI] Transcription error:', failure.reason);
+                sendToRenderer('update-status', 'Transcription error: ' + failure.reason.message);
+                live('error', 'Transcription error: ' + failure.reason.message);
+            } else if (!partial) {
+                console.log('[LocalAI] Empty transcription, skipping');
+                if (!questionLoop) sendToRenderer('update-status', 'Listening...');
+                live('done', '', { empty: true });
+            }
+            return;
+        }
+        if (failure) console.warn('[LocalAI] Part of the speech could not be transcribed:', failure.reason.message);
+        deliverQuestion(text);
+    });
+}
+
+function requestInterim() {
+    if (!whisperBaseUrl || !seg || !utt) return;
+    // only when Whisper is idle and quick enough that the preview cannot delay the real transcription
+    if (whisperBusy || whisperQueue.length || whisperSwitching || lastWhisperMs > 3000) return;
+    let pcm = segmentPcm(seg.frames);
+    if (pcm.length < MIN_UTTERANCE_BYTES || !seg.voiced) return;
+    if (pcm.length > INTERIM_MAX_BYTES) pcm = pcm.subarray(pcm.length - INTERIM_MAX_BYTES);
+    const u = utt;
+    const gen = pipelineGen;
+    queueTranscription(pcm, 'interim').promise.then(
+        text => {
+            if (gen !== pipelineGen || u !== utt || !vad.speaking || !text) return;
+            live('hearing', [committedText(u), text].filter(Boolean).join(' '));
+        },
+        () => {}
+    );
+}
+
+// ── Questions -> answers, one at a time ──
+
+function deliverQuestion(text) {
+    pendingQuestion = pendingQuestion ? `${pendingQuestion} ${text}` : text;
+    if (questionLoop || activeTurns.size) {
+        // an answer is still being written: this question is answered right after it, not on top of it
+        live('heard', pendingQuestion, { queued: true });
+        sendToRenderer('update-status', 'Heard the next question - answering it after the current answer');
     }
+    if (questionLoop) return;
+    const gen = pipelineGen;
+    questionLoop = (async () => {
+        try {
+            while (pendingQuestion && gen === pipelineGen && isLocalActive) {
+                while (activeTurns.size) await Promise.allSettled([...activeTurns]);
+                if (gen !== pipelineGen || !isLocalActive || !pendingQuestion) break;
+                const question = pendingQuestion;
+                pendingQuestion = '';
+                live('heard', question);
+                sendToRenderer('update-status', 'Generating response...');
+                try {
+                    await sendToLlama(question);
+                } catch (error) {
+                    // runTurn already showed the failure
+                    console.error('[LocalAI] Response error:', error);
+                }
+            }
+        } finally {
+            if (gen === pipelineGen) questionLoop = null;
+        }
+    })();
+}
+
+// Typed questions and screenshots also wait for the answer being written, so two answers never share the screen
+async function waitForAnswers() {
+    while (activeTurns.size) await Promise.allSettled([...activeTurns]);
 }
 
 async function readStreamingResponse(response, onText) {
@@ -820,10 +1087,10 @@ function validatePreparedNativeFiles(nativeFiles, needsLlama = true) {
     }
 }
 
-// Starts the Whisper server. The "fast" start uses more threads and a shorter audio window (Whisper normally pads every
+// Starts a Whisper server. The "fast" start uses more threads and a shorter audio window (Whisper normally pads every
 // clip to 30 s, which makes each transcription take a couple of seconds however short the sentence). It is checked with a
 // real transcription; if it does not start or fails that check, Whisper is started exactly as before.
-async function startWhisperServer(executablePath, modelPath) {
+async function launchWhisper(executablePath, modelPath) {
     let wantFast = true;
     try {
         wantFast = require('../storage').getPreferences().whisperFast !== false;
@@ -836,23 +1103,41 @@ async function startWhisperServer(executablePath, modelPath) {
         const port = await getAvailablePort();
         const args = ['-m', modelPath, '--host', '127.0.0.1', '--port', String(port)];
         if (fast) args.push('-t', String(Math.max(4, Math.min(8, os.cpus().length))), '-ac', '768');
-        whisperBaseUrl = `http://127.0.0.1:${port}`;
-        whisperProcess = startNativeServer({ executablePath, arguments: args, name: 'Whisper' });
+        const url = `http://127.0.0.1:${port}`;
+        const proc = startNativeServer({ executablePath, arguments: args, name: 'Whisper' });
         try {
-            await waitForServer(`${whisperBaseUrl}/`, whisperProcess, 120000);
-            whisperWindowLimited = fast;
-            if (fast) await transcribeChunk(Buffer.alloc(32000)); // one second of silence: proves transcription works with these settings
-            return;
+            await waitForServer(`${url}/`, proc, 120000);
+            // one second of silence: proves transcription works with these settings, and shows how quick this model is here
+            const probeStart = Date.now();
+            await transcribeChunk(Buffer.alloc(SECOND_BYTES), url);
+            return { process: proc, url, fast, probeMs: Date.now() - probeStart };
         } catch (error) {
             lastError = error;
             console.warn(`[LocalAI] Whisper ${fast ? 'fast start' : 'start'} failed: ${error.message}`);
-            whisperWindowLimited = false;
-            stopNativeServer(whisperProcess);
-            whisperProcess = null;
-            whisperBaseUrl = null;
+            stopNativeServer(proc);
         }
     }
     throw lastError;
+}
+
+async function startWhisperServer(executablePath, modelPath) {
+    const started = await launchWhisper(executablePath, modelPath);
+    whisperProcess = started.process;
+    whisperBaseUrl = started.url;
+    whisperWindowLimited = started.fast;
+    lastWhisperMs = started.probeMs;
+    whisperSetup = {
+        executablePath,
+        modelPath,
+        model: path
+            .basename(modelPath)
+            .replace(/^ggml-/, '')
+            .replace(/.bin$/, ''),
+    };
+    console.log(`[LocalAI] Whisper ${whisperSetup.model} ready (${started.fast ? 'fast' : 'standard'} mode, ${started.probeMs} ms per clip)`);
+    // The check above takes as long as a real sentence would. A model that slow would answer every question late,
+    // so a faster one that is already downloaded is used from the start.
+    if (started.probeMs > SLOW_WHISPER_MS) await switchToFasterWhisper(started.probeMs, true);
 }
 
 async function startLlamaServer(executablePath, modelPath, projectorPath) {
@@ -956,10 +1241,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
             claudeChat = chat;
         }
 
-        isSpeaking = false;
-        speechBuffers = [];
-        silenceFrameCount = 0;
-        speechFrameCount = 0;
+        resetPipeline();
         resampleRemainder = Buffer.alloc(0);
         localConversationHistory = [];
 
@@ -993,9 +1275,14 @@ function processLocalAudio(monoChunk24k) {
     if (!isLocalActive) return;
 
     const pcm16k = resample24kTo16k(monoChunk24k);
-    if (pcm16k.length > 0) {
-        processVad(pcm16k);
+    // Everything in the pipeline counts in 0.1 s frames, so cut the audio into exactly that size whatever chunk size arrives
+    frameRemainder = frameRemainder.length ? Buffer.concat([frameRemainder, pcm16k]) : pcm16k;
+    let offset = 0;
+    while (frameRemainder.length - offset >= FRAME_BYTES) {
+        processFrame(frameRemainder.subarray(offset, offset + FRAME_BYTES));
+        offset += FRAME_BYTES;
     }
+    frameRemainder = Buffer.from(frameRemainder.subarray(offset));
 }
 
 function closeLocalSession() {
@@ -1020,18 +1307,15 @@ function closeLocalSession() {
     llamaBaseUrl = null;
     whisperBaseUrl = null;
     llamaModel = null;
-    isSpeaking = false;
-    speechBuffers = [];
-    silenceFrameCount = 0;
-    speechFrameCount = 0;
+    resetPipeline();
+    whisperSetup = null;
+    lastWhisperMs = 0;
     resampleRemainder = Buffer.alloc(0);
     localConversationHistory = [];
     historySummary = '';
     lastTurn = null;
     activeTurns.clear();
-    speculation = null;
     whisperWindowLimited = false;
-    interimNotBefore = 0;
     currentSystemPrompt = null;
     promptInputs = null;
 }
@@ -1068,6 +1352,7 @@ async function sendLocalText(text) {
     }
 
     try {
+        await waitForAnswers();
         await sendToLlama(text);
         return { success: true };
     } catch (error) {
@@ -1095,6 +1380,7 @@ async function sendLocalImage(base64Data, prompt) {
     };
 
     try {
+        await waitForAnswers();
         const result = await runTurn(userMessage, question, { image: true });
         return { success: true, text: result.text || '', model: llamaModel, cancelled: !!result.cancelled };
     } catch (error) {

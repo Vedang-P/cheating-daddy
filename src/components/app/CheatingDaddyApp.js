@@ -520,7 +520,9 @@ export class CheatingDaddyApp extends LitElement {
             else next.heard = text;
         } else if (ev.stage === 'heard') {
             next.heard = text;
+            next.queued = !!ev.queued; // waiting for the answer that is still being written
         } else if (ev.stage === 'sent') {
+            next.queued = false;
             // typed text and screenshots never pass through "heard"
             if (ev.image || cur.stage !== 'heard') next.heard = '';
             Object.assign(next, { sent: text, backend: typeof ev.backend === 'string' ? ev.backend : '', image: !!ev.image, error: '' });

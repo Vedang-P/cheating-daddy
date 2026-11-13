@@ -30,6 +30,7 @@ const DEFAULT_PREFERENCES = {
     responseDetail: 'brief',
     whisperFast: true,
     opencodeFallbackModel: 'glm-5.3-flash',
+    opencodeFallbackEffort: 'max',
     advancedMode: false,
     audioMode: 'speaker_only',
     fontSize: 'medium',

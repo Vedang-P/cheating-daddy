@@ -206,6 +206,7 @@ async function initializeOpencode(profile = 'interview') {
         imageEffort: prefs.opencodeImageEffort || 'low',
         // undefined = default backup model, '' = none
         fallbackModel: typeof prefs.opencodeFallbackModel === 'string' ? prefs.opencodeFallbackModel : undefined,
+        fallbackEffort: prefs.opencodeFallbackEffort || 'max',
     };
     const whisperModel = prefs.whisperModel || 'tiny.en';
 

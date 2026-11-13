@@ -19,6 +19,8 @@ const DEFAULT_MODEL = 'deepseek-v4.1-flash';
 const DEFAULT_FALLBACK_MODEL = 'glm-5.3-flash';
 // 'default' sends no reasoning setting, so the model decides. 'off' turns thinking off (toggleable models only).
 const DEFAULT_EFFORT = 'low';
+// The backup only answers when the main model is down or on the backup hotkey, so it thinks as hard as it can
+const DEFAULT_FALLBACK_EFFORT = 'max';
 const MAX_OUTPUT_TOKENS = 8192;
 const MODELS_TIMEOUT_MS = 15000;
 // Nothing at all from the gateway for this long after sending the request (reasoning tokens count as something)
@@ -145,7 +147,8 @@ function normalizeSettings(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const modelOk = v => typeof v === 'string' && /^[A-Za-z0-9][\w.:@/-]{0,99}$/.test(v);
     const effortOk = v => v === undefined || (typeof v === 'string' && /^[a-z]{1,16}$/.test(v));
-    if (!modelOk(raw.model) || !modelOk(raw.imageModel) || !effortOk(raw.effort) || !effortOk(raw.imageEffort)) return null;
+    if (!modelOk(raw.model) || !modelOk(raw.imageModel) || !effortOk(raw.effort) || !effortOk(raw.imageEffort) || !effortOk(raw.fallbackEffort))
+        return null;
     // undefined = use the default backup; '' = no backup
     if (raw.fallbackModel !== undefined && raw.fallbackModel !== '' && !modelOk(raw.fallbackModel)) return null;
     const plan = raw.plan === undefined ? DEFAULT_PLAN : raw.plan;
@@ -157,6 +160,7 @@ function normalizeSettings(raw) {
         imageModel: raw.imageModel,
         imageEffort: raw.imageEffort || DEFAULT_EFFORT,
         fallbackModel: raw.fallbackModel === undefined ? DEFAULT_FALLBACK_MODEL : raw.fallbackModel,
+        fallbackEffort: raw.fallbackEffort || DEFAULT_FALLBACK_EFFORT,
     };
 }
 
@@ -204,7 +208,7 @@ class OpenCodeClient {
         if (!id || id === primaryModel) return null;
         const info = this.modelInfo.get(id);
         if (hasImage && info && !info.images) return null; // a text-only backup cannot read a screenshot
-        return { model: id, effort: this.fitted(id, this.settings.effort) };
+        return { model: id, effort: this.fitted(id, this.settings.fallbackEffort || DEFAULT_FALLBACK_EFFORT) };
     }
 
     fitted(modelId, effort) {
@@ -451,6 +455,7 @@ async function createClient({ apiKey, settings }) {
             ...settings,
             effort: fitEffort(checked.models, settings.model, settings.effort),
             imageEffort: fitEffort(checked.models, settings.imageModel, settings.imageEffort),
+            fallbackEffort: fitEffort(checked.models, settings.fallbackModel, settings.fallbackEffort || DEFAULT_FALLBACK_EFFORT),
         };
         // A backup model this key cannot use would only fail at the worst moment, so it is switched off up front
         if (fitted.fallbackModel && !checked.models.some(m => m.id === fitted.fallbackModel)) {

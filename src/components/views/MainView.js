@@ -760,6 +760,7 @@ export class MainView extends LitElement {
             opencodeImageModel: 'deepseek-v4.1-flash',
             opencodeImageEffort: 'low',
             opencodeFallbackModel: 'glm-5.3-flash',
+            opencodeFallbackEffort: 'max',
             whisperFast: true,
         };
         this._opencodeModels = [];
@@ -823,6 +824,7 @@ export class MainView extends LitElement {
                 opencodeImageModel: prefs.opencodeImageModel || 'deepseek-v4.1-flash',
                 opencodeImageEffort: prefs.opencodeImageEffort || 'low',
                 opencodeFallbackModel: prefs.opencodeFallbackModel ?? 'glm-5.3-flash',
+                opencodeFallbackEffort: prefs.opencodeFallbackEffort || 'max',
                 whisperFast: prefs.whisperFast !== false,
             };
 
@@ -1080,6 +1082,8 @@ export class MainView extends LitElement {
         const loaded = this._opencodeModels.length > 0 && this._opencodeInfo.keyValid === true;
         const list = this._opencodeModels.filter(m => m.id !== main);
         const missing = current && loaded && !list.some(m => m.id === current);
+        const reasoning = this._opencodeReasoningOptions('opencodeFallbackModel');
+        const effort = this._opencodePrefs.opencodeFallbackEffort || 'max';
         return html`
             <div class="form-group">
                 <label class="form-label">Backup model</label>
@@ -1089,11 +1093,24 @@ export class MainView extends LitElement {
                     ${list.map(m => html`<option value=${m.id} ?selected=${current === m.id}>${m.name}</option>`)}
                 </select>
                 <div class="form-hint">
-                    ${missing
-                        ? 'This model is not enabled for your key, so there is no backup right now. Enable it in the OpenCode console or pick another.'
-                        : 'Answers when the main model fails twice in a row, or on the backup hotkey. It is never used otherwise.'}
+                    ${
+                        missing
+                            ? 'This model is not enabled for your key, so there is no backup right now. Enable it in the OpenCode console or pick another.'
+                            : 'Answers when the main model fails twice in a row, or on the backup hotkey. It is never used otherwise.'
+                    }
                 </div>
             </div>
+            ${
+                current && reasoning.length > 1
+                    ? html`<div class="form-group">
+                          <label class="form-label">Backup reasoning</label>
+                          <select .value=${effort} @change=${e => this._saveOpencodePref('opencodeFallbackEffort', e.target.value)}>
+                              ${reasoning.map(o => html`<option value=${o.value} ?selected=${effort === o.value}>${o.label}</option>`)}
+                          </select>
+                          <div class="form-hint">The backup only answers when it is needed, so it defaults to max.</div>
+                      </div>`
+                    : ''
+            }
         `;
     }
 
@@ -1667,7 +1684,8 @@ export class MainView extends LitElement {
                             Faster transcription
                         </label>
                         <div class="form-hint">
-                            About twice as fast. Very long questions are split into pieces. Turn it off if transcripts look wrong. Applies from the next session.
+                            About twice as fast. Very long questions are split into pieces. Turn it off if transcripts look wrong. Applies from the
+                            next session.
                         </div>
                     </div>
                 </div>
