@@ -382,7 +382,7 @@ class ClaudeChat {
                 this.input.push({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null });
             });
             this.history.push({ role: 'user', text: summary }, { role: 'assistant', text });
-            if (this.history.length > 40) this.history = this.history.slice(-40);
+            if (this.history.length > 400) this.history = this.history.slice(-400);
             return text;
         };
         const result = this.chain.then(run, run);

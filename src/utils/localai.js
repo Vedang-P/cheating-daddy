@@ -350,7 +350,7 @@ async function requestClaude(messages, onText) {
         ...blocks.filter(block => block.type === 'image'),
     ]);
     claudeChat.history.push({ role: 'user', text: summary.trim() }, { role: 'assistant', text: answer });
-    if (claudeChat.history.length > 40) claudeChat.history = claudeChat.history.slice(-40);
+    if (claudeChat.history.length > 400) claudeChat.history = claudeChat.history.slice(-400);
     return answer;
 }
 
@@ -394,6 +394,33 @@ async function requestLlama(messages, onText) {
     return readStreamingResponse(response, onText);
 }
 
+// How much of the conversation is sent back to the model with every question. The old fixed limit of 20 messages (10
+// questions) forgot the start of an interview within minutes. Cloud models get a size budget instead: roughly 60k tokens,
+// which holds well over an hour of interview questions and answers. The small local model keeps its short window.
+const HISTORY_LIMITS = {
+    llama: { messages: 20, chars: 24000 },
+    opencode: { messages: 1000, chars: 240000 },
+    claude: { messages: 1000, chars: 240000 },
+};
+
+function messageChars(message) {
+    return typeof message.content === 'string' ? message.content.length : JSON.stringify(message.content).length;
+}
+
+// Drops the oldest messages until the conversation fits the limits of the active backend
+function trimHistory() {
+    const limit = HISTORY_LIMITS[llmBackend] || HISTORY_LIMITS.llama;
+    let total = localConversationHistory.reduce((n, m) => n + messageChars(m), 0);
+    let drop = 0;
+    while (drop < localConversationHistory.length - 1 && (localConversationHistory.length - drop > limit.messages || total > limit.chars)) {
+        total -= messageChars(localConversationHistory[drop]);
+        drop++;
+    }
+    // Start on a question, not on an answer whose question was dropped
+    while (drop < localConversationHistory.length - 1 && localConversationHistory[drop].role !== 'user') drop++;
+    if (drop > 0) localConversationHistory = localConversationHistory.slice(drop);
+}
+
 async function sendToLlama(transcription) {
     live('sent', transcription.trim(), { backend: BACKEND_LABELS[llmBackend] });
     localConversationHistory.push({
@@ -401,9 +428,7 @@ async function sendToLlama(transcription) {
         content: transcription.trim(),
     });
 
-    if (localConversationHistory.length > 20) {
-        localConversationHistory = localConversationHistory.slice(-20);
-    }
+    trimHistory();
 
     try {
         const messages = [{ role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' }, ...localConversationHistory];
@@ -777,9 +802,7 @@ async function sendLocalImage(base64Data, prompt) {
     };
 
     localConversationHistory.push({ role: 'user', content: prompt });
-    if (localConversationHistory.length > 20) {
-        localConversationHistory = localConversationHistory.slice(-20);
-    }
+    trimHistory();
 
     try {
         sendToRenderer('update-status', 'Analyzing image...');
