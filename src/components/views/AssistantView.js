@@ -13,6 +13,73 @@ export class AssistantView extends LitElement {
             cursor: default;
         }
 
+        /* ── Live input strip ── */
+
+        .live-strip {
+            padding: var(--space-xs) var(--space-md);
+            border-bottom: 1px solid var(--border);
+            background: var(--bg-elevated);
+            font-size: var(--font-size-xs);
+            line-height: 1.4;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            max-height: 30%;
+            overflow-y: auto;
+            user-select: text;
+        }
+
+        .live-row {
+            display: flex;
+            gap: var(--space-sm);
+            align-items: baseline;
+        }
+
+        .live-label {
+            flex-shrink: 0;
+            width: 74px;
+            font-family: var(--font-mono);
+            color: var(--text-muted);
+            text-transform: uppercase;
+            font-size: 10px;
+        }
+
+        .live-text {
+            flex: 1;
+            color: var(--text-primary);
+            word-break: break-word;
+            user-select: text;
+        }
+
+        .live-text.muted {
+            color: var(--text-muted);
+            font-style: italic;
+        }
+
+        .live-text.error {
+            color: #f87171;
+        }
+
+        .live-dot {
+            display: inline-block;
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            margin-right: 4px;
+            background: var(--text-muted);
+        }
+
+        .live-dot.active {
+            background: #4ade80;
+            animation: live-pulse 1s ease-in-out infinite;
+        }
+
+        @keyframes live-pulse {
+            50% {
+                opacity: 0.25;
+            }
+        }
+
         /* ── Response area ── */
 
         .response-container {
@@ -307,7 +374,31 @@ export class AssistantView extends LitElement {
         onSendText: { type: Function },
         shouldAnimateResponse: { type: Boolean },
         isAnalyzing: { type: Boolean, state: true },
+        liveInput: { type: Object },
     };
+
+    _renderLive() {
+        const l = this.liveInput;
+        if (!l || l.stage === 'idle') return '';
+        const hearing = l.stage === 'hearing' || l.stage === 'transcribing';
+        const stageText = { hearing: 'Hearing...', transcribing: 'Transcribing...', heard: 'Heard', sent: 'Answering...', done: 'Done', error: 'Error' }[l.stage] || '';
+        const heard = l.heard || (hearing ? '...' : '');
+        return html`
+            <div class="live-strip" id="liveStrip">
+                <div class="live-row">
+                    <span class="live-label"><span class="live-dot ${hearing || l.stage === 'sent' ? 'active' : ''}"></span>${stageText}</span>
+                    <span class="live-text ${l.heard ? '' : 'muted'}" id="liveHeard">${heard || (l.stage === 'sent' ? '(typed / screenshot)' : '')}</span>
+                </div>
+                ${l.sent
+                    ? html`<div class="live-row">
+                          <span class="live-label">To ${l.backend || 'model'}</span>
+                          <span class="live-text" id="liveSent">${l.image ? '[screenshot] ' : ''}${l.sent}</span>
+                      </div>`
+                    : ''}
+                ${l.error ? html`<div class="live-row"><span class="live-label">Error</span><span class="live-text error">${l.error}</span></div>` : ''}
+            </div>
+        `;
+    }
 
     constructor() {
         super();
@@ -668,6 +759,7 @@ export class AssistantView extends LitElement {
         const hasMultipleResponses = this.responses.length > 1;
 
         return html`
+            ${this._renderLive()}
             <div class="response-container" id="responseContainer"></div>
 
             ${hasMultipleResponses ? html`

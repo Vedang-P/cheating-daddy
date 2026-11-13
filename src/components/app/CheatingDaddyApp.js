@@ -387,6 +387,7 @@ export class CheatingDaddyApp extends LitElement {
         _storageLoaded: { state: true },
         _updateAvailable: { state: true },
         _whisperDownloading: { state: true },
+        _liveInput: { state: true },
         _localAiDownloadProgress: { state: true },
     };
 
@@ -413,6 +414,7 @@ export class CheatingDaddyApp extends LitElement {
         this._timerInterval = null;
         this._updateAvailable = false;
         this._whisperDownloading = false;
+        this._liveInput = { stage: 'idle', heard: '', sent: '', backend: '', image: false, error: '' };
         this._localAiDownloadProgress = { active: false, label: '', percentage: null };
         this._localVersion = '';
 
@@ -475,6 +477,7 @@ export class CheatingDaddyApp extends LitElement {
                 this._isClickThrough = isEnabled;
             });
             ipcRenderer.on('reconnect-failed', (_, data) => this.addNewResponse(data.message));
+            ipcRenderer.on('live-input', (_, ev) => this._handleLiveInput(ev));
             ipcRenderer.on('whisper-downloading', (_, downloading) => {
                 this._whisperDownloading = downloading;
             });
@@ -494,9 +497,30 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.removeAllListeners('update-status');
             ipcRenderer.removeAllListeners('click-through-toggled');
             ipcRenderer.removeAllListeners('reconnect-failed');
+            ipcRenderer.removeAllListeners('live-input');
             ipcRenderer.removeAllListeners('whisper-downloading');
             ipcRenderer.removeAllListeners('local-ai-download-progress');
         }
+    }
+
+    _handleLiveInput(ev) {
+        if (!ev || typeof ev.stage !== 'string') return;
+        const text = typeof ev.text === 'string' ? ev.text : '';
+        const cur = this._liveInput;
+        const next = { ...cur, stage: ev.stage };
+        if (ev.stage === 'hearing') {
+            if (!text) Object.assign(next, { heard: '', sent: '', error: '' });
+            else next.heard = text;
+        } else if (ev.stage === 'heard') {
+            next.heard = text;
+        } else if (ev.stage === 'sent') {
+            // typed text and screenshots never pass through "heard"
+            if (ev.image || cur.stage !== 'heard') next.heard = '';
+            Object.assign(next, { sent: text, backend: typeof ev.backend === 'string' ? ev.backend : '', image: !!ev.image, error: '' });
+        } else if (ev.stage === 'error') {
+            next.error = text;
+        }
+        this._liveInput = next;
     }
 
     // ── Timer ──
@@ -817,6 +841,7 @@ export class CheatingDaddyApp extends LitElement {
                         .selectedProfile=${this.selectedProfile}
                         .onSendText=${msg => this.handleSendText(msg)}
                         .shouldAnimateResponse=${this.shouldAnimateResponse}
+                        .liveInput=${this._liveInput}
                         @response-index-changed=${this.handleResponseIndexChanged}
                         @response-animation-complete=${() => {
                             this.shouldAnimateResponse = false;

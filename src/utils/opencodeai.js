@@ -146,6 +146,12 @@ class OpenCodeClient {
         const model = hasImage ? this.settings.imageModel : this.settings.model;
         const effort = hasImage ? this.settings.imageEffort : this.settings.effort;
 
+        // Without this, models trained on other models' output often claim to be Claude/GPT when asked what they are
+        const identity = `Model identity: you are ${model}, accessed through the OpenCode API. Questions like "tell me about yourself" or "who are you" are addressed to the user, not to you: answer them in your role above, as the user would. Only when someone explicitly asks which AI, model or LLM is answering, say it is ${model} via the OpenCode API; never claim to be Claude, ChatGPT or any other model.`;
+        messages = messages.map((m, i) =>
+            i === 0 && m.role === 'system' && typeof m.content === 'string' ? { ...m, content: `${m.content}\n\n${identity}` } : m
+        );
+
         const attempts = this.reasoningAttempts(effort);
         const memoKey = `${model}|${effort}`;
         let index = this.reasoningStart.get(memoKey) || 0;

@@ -45,6 +45,34 @@ const VAD_MODES = {
 };
 
 let vadConfig = VAD_MODES.VERY_AGGRESSIVE;
+
+// Live view of what is going into the model. stage: hearing | transcribing | heard | sent | done | error
+const INTERIM_EVERY_BYTES = 32000; // every 1 s of 16 kHz PCM16 audio
+const INTERIM_MIN_BYTES = 16000; // 0.5 s
+let speechId = 0;
+let interimInFlight = false;
+let interimBytes = 0;
+
+function live(stage, text = '', extra = {}) {
+    sendToRenderer('live-input', { stage, text, ts: Date.now(), ...extra });
+}
+
+// Re-transcribes the speech captured so far so the interviewer's words show up while they are still talking
+async function emitInterim() {
+    if (interimInFlight || !whisperBaseUrl || !isSpeaking) return;
+    const bytes = speechBuffers.reduce((n, b) => n + b.length, 0);
+    if (bytes < INTERIM_MIN_BYTES) return;
+    interimInFlight = true;
+    const id = speechId;
+    try {
+        const text = await transcribeAudio(Buffer.concat(speechBuffers));
+        if (isLocalActive && id === speechId && isSpeaking && text) live('hearing', text);
+    } catch {
+        // interim text is best effort; the final transcription reports real errors
+    } finally {
+        interimInFlight = false;
+    }
+}
 let resampleRemainder = Buffer.alloc(0);
 
 function resample24kTo16k(inputBuffer) {
@@ -94,8 +122,11 @@ function processVad(pcm16kBuffer) {
         if (!isSpeaking && speechFrameCount >= vadConfig.speechFramesRequired) {
             isSpeaking = true;
             speechBuffers = [];
+            speechId += 1;
+            interimBytes = 0;
             console.log('[LocalAI] Speech started (RMS:', rms.toFixed(4), ')');
             sendToRenderer('update-status', 'Listening... (speech detected)');
+            live('hearing', '');
         }
     } else {
         silenceFrameCount += 1;
@@ -107,6 +138,7 @@ function processVad(pcm16kBuffer) {
             speechBuffers = [];
             console.log('[LocalAI] Speech ended, accumulated', audioData.length, 'bytes');
             sendToRenderer('update-status', 'Transcribing...');
+            live('transcribing');
             handleSpeechEnd(audioData);
             return;
         }
@@ -114,6 +146,12 @@ function processVad(pcm16kBuffer) {
 
     if (isSpeaking) {
         speechBuffers.push(Buffer.from(pcm16kBuffer));
+        // measured in captured audio, not wall-clock time, so it behaves the same however the chunks arrive
+        interimBytes += pcm16kBuffer.length;
+        if (interimBytes >= INTERIM_EVERY_BYTES) {
+            interimBytes = 0;
+            emitInterim();
+        }
     }
 }
 
@@ -180,14 +218,17 @@ async function handleSpeechEnd(audioData) {
     } catch (error) {
         console.error('[LocalAI] Transcription error:', error);
         sendToRenderer('update-status', 'Transcription error: ' + error.message);
+        live('error', 'Transcription error: ' + error.message);
         return;
     }
 
     if (!transcription || transcription.length < 2) {
         console.log('[LocalAI] Empty transcription, skipping');
         sendToRenderer('update-status', 'Listening...');
+        live('done', '', { empty: true });
         return;
     }
+    live('heard', transcription);
 
     sendToRenderer('update-status', 'Generating response...');
     try {
@@ -354,6 +395,7 @@ async function requestLlama(messages, onText) {
 }
 
 async function sendToLlama(transcription) {
+    live('sent', transcription.trim(), { backend: BACKEND_LABELS[llmBackend] });
     localConversationHistory.push({
         role: 'user',
         content: transcription.trim(),
@@ -382,8 +424,10 @@ async function sendToLlama(transcription) {
 
         console.log('[LocalAI] Llama response completed');
         sendToRenderer('update-status', 'Listening...');
+        live('done');
     } catch (error) {
         console.error('[LocalAI] Llama error:', error);
+        live('error', BACKEND_LABELS[llmBackend] + ' error: ' + error.message);
         sendToRenderer('update-status', BACKEND_LABELS[llmBackend] + ' error: ' + error.message);
         throw error;
     }
@@ -739,6 +783,7 @@ async function sendLocalImage(base64Data, prompt) {
 
     try {
         sendToRenderer('update-status', 'Analyzing image...');
+        live('sent', prompt, { backend: BACKEND_LABELS[llmBackend], image: true });
         const messages = [
             { role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' },
             ...localConversationHistory.slice(0, -1),
@@ -757,9 +802,11 @@ async function sendLocalImage(base64Data, prompt) {
         }
 
         sendToRenderer('update-status', 'Listening...');
+        live('done');
         return { success: true, text: fullText, model: llamaModel };
     } catch (error) {
         console.error('[LocalAI] Image error:', error);
+        live('error', BACKEND_LABELS[llmBackend] + ' image error: ' + error.message);
         sendToRenderer('update-status', BACKEND_LABELS[llmBackend] + ' image error: ' + error.message);
         return { success: false, error: error.message };
     }
