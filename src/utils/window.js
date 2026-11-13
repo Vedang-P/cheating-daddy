@@ -59,6 +59,8 @@ function createWindow(sendToRenderer, geminiSessionRef) {
     if (process.platform === 'win32') {
         mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
         mainWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+        // the real mouse cursor never enters this window, so screen sharing never shows it moving over the app
+        require('./cursorShield').start(mainWindow);
     }
 
     // Hide from Windows taskbar
@@ -216,6 +218,8 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessi
                     console.log('Mouse events enabled');
                 }
                 mainWindow.webContents.send('click-through-toggled', mouseEventsIgnored);
+                // clicks go to the app underneath now: the real cursor has to be able to go over the window
+                if (process.platform === 'win32') require('./cursorShield').setClickThrough(mouseEventsIgnored);
             });
             console.log(`Registered toggleClickThrough: ${keybinds.toggleClickThrough}`);
         } catch (error) {
@@ -360,6 +364,11 @@ function setupWindowIpcHandlers(mainWindow, sendToRenderer, geminiSessionRef) {
 
             if (!isLiveMode) {
                 mainWindow.setIgnoreMouseEvents(false);
+                if (mouseEventsIgnored) {
+                    mouseEventsIgnored = false;
+                    mainWindow.webContents.send('click-through-toggled', false);
+                    if (process.platform === 'win32') require('./cursorShield').setClickThrough(false);
+                }
             }
         }
     });

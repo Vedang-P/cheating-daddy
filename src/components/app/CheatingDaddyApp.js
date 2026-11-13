@@ -487,6 +487,7 @@ export class CheatingDaddyApp extends LitElement {
         this._answerMetas = {}; // by response index: how long the answer took, which model, how many tokens
         this._answerQuestions = {}; // by response index: { text, image } of the question that answer replies to
         this._turnSlots = {}; // answer id -> response index
+        this._slotTurns = {}; // response index -> answer id (for correcting that question)
         this._writingSlots = new Set(); // response indexes still being written
         this._diagrams = {}; // by response index: { status: 'drawing' | 'done' | 'error', svg, error, chars }
         this._drawingDiagram = -1; // the slot of the diagram being drawn, or -1
@@ -600,11 +601,13 @@ export class CheatingDaddyApp extends LitElement {
         const cur = this._liveInput;
         if (ev.stage === 'done' && ev.turnId && cur.turnId && ev.turnId !== cur.turnId) return;
         const next = { ...cur, stage: ev.stage };
+        if (ev.uttId) next.uttId = ev.uttId;
         if (ev.stage === 'hearing') {
-            if (!text) Object.assign(next, { heard: '', sent: '', error: '', notice: '' });
+            if (!text) Object.assign(next, { heard: '', sent: '', error: '', notice: '', uttIds: [] });
             else next.heard = text;
         } else if (ev.stage === 'heard') {
             next.heard = text;
+            next.uttIds = Array.isArray(ev.uttIds) ? ev.uttIds : [];
             next.queued = !!ev.queued; // waiting for the answer that is still being written
         } else if (ev.stage === 'sent') {
             next.queued = false;
@@ -616,6 +619,7 @@ export class CheatingDaddyApp extends LitElement {
                 image: !!ev.image,
                 error: '',
                 turnId: ev.turnId || null,
+                sentUttIds: Array.isArray(ev.uttIds) ? ev.uttIds : [],
             });
         } else if (ev.stage === 'notice') {
             next.notice = text;
@@ -671,6 +675,19 @@ export class CheatingDaddyApp extends LitElement {
             return;
         }
         const text = typeof payload.text === 'string' ? payload.text : '';
+        if (payload.replaces && this._turnSlots[payload.turnId] === undefined && this._turnSlots[payload.replaces] !== undefined) {
+            const old = this._turnSlots[payload.replaces];
+            this._turnSlots = { ...this._turnSlots, [payload.turnId]: old };
+            this._slotTurns = { ...this._slotTurns, [old]: payload.turnId };
+            this._writingSlots = new Set([...this._writingSlots, old]);
+            this._answerQuestions = {
+                ...this._answerQuestions,
+                [old]: { ...this._answerQuestions[old], text: typeof payload.question === 'string' ? payload.question : '' },
+            };
+            const metas = { ...this._answerMetas };
+            delete metas[old];
+            this._answerMetas = metas;
+        }
         const slot = this._turnSlots[payload.turnId];
         if (slot !== undefined) {
             const responses = [...this.responses];
@@ -686,6 +703,7 @@ export class CheatingDaddyApp extends LitElement {
         this.responses = [...this.responses, text];
         const index = this.responses.length - 1;
         this._turnSlots = { ...this._turnSlots, [payload.turnId]: index };
+        this._slotTurns = { ...this._slotTurns, [index]: payload.turnId };
         this._writingSlots = new Set([...this._writingSlots, index]);
         this._answerQuestions = {
             ...this._answerQuestions,
@@ -728,6 +746,33 @@ export class CheatingDaddyApp extends LitElement {
                 : { status: 'error', error: result?.error || 'The diagram could not be drawn.' },
         };
         this.requestUpdate();
+    }
+
+    // the question of an answer, corrected by the user: asked again, the new answer replaces the old one in place
+    async _editQuestion(index, text) {
+        const turnId = this._slotTurns[index];
+        if (!turnId || !window.require) return;
+        const result = await window.require('electron').ipcRenderer.invoke('edit-question', turnId, text);
+        if (!result?.success && !result?.cancelled) this.setStatus('Could not ask again: ' + (result?.error || 'unknown error'));
+    }
+
+    // the live strip, corrected: speech not sent yet is replaced by the user's text; a sent question is asked again
+    async _editLive(kind, text) {
+        if (!window.require) return;
+        const { ipcRenderer } = window.require('electron');
+        const l = this._liveInput;
+        let result;
+        if (kind === 'heard' && (l.stage === 'hearing' || l.stage === 'transcribing') && l.uttId) {
+            result = await ipcRenderer.invoke('replace-utterance', l.uttId, text);
+        } else if (kind === 'heard' && l.stage === 'heard' && l.uttIds?.length) {
+            result = await ipcRenderer.invoke('replace-utterance', l.uttIds[0], text);
+        } else if (l.turnId) {
+            result = await ipcRenderer.invoke('edit-question', l.turnId, text);
+        } else {
+            result = await ipcRenderer.invoke('send-text-message', text);
+        }
+        if (result && result.success === false && !result.cancelled)
+            this.setStatus('Could not send the correction: ' + (result.error || 'unknown error'));
     }
 
     _onAnswerEnd(end) {
@@ -900,6 +945,7 @@ export class CheatingDaddyApp extends LitElement {
         this._answerMetas = {};
         this._answerQuestions = {};
         this._turnSlots = {};
+        this._slotTurns = {};
         this._writingSlots = new Set();
         this._diagrams = {};
         this._drawingDiagram = -1;
@@ -1065,6 +1111,8 @@ export class CheatingDaddyApp extends LitElement {
                         .answerMetas=${this._answerMetas}
                         .answerQuestions=${this._answerQuestions}
                         .diagrams=${this._diagrams}
+                        .onEditQuestion=${(index, text) => this._editQuestion(index, text)}
+                        .onEditLive=${(kind, text) => this._editLive(kind, text)}
                         .onDrawDiagram=${focus => this._drawDiagram(focus)}
                         @response-index-changed=${this.handleResponseIndexChanged}
                         @response-animation-complete=${() => {

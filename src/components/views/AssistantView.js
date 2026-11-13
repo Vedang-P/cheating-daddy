@@ -273,6 +273,41 @@ export class AssistantView extends LitElement {
             background: #444444;
         }
 
+        /* ── Editable question text (looks like text until hovered or focused) ── */
+
+        .live-edit {
+            flex: 1;
+            min-width: 0;
+            resize: none;
+            overflow: hidden;
+            border: 1px solid transparent;
+            border-radius: var(--radius-sm);
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            line-height: 1.4;
+            padding: 1px 4px;
+            margin: -2px 0;
+            outline: none;
+            display: block;
+            -webkit-line-clamp: unset;
+        }
+
+        .live-edit:hover:not([readonly]) {
+            border-color: var(--border);
+        }
+
+        .live-edit:focus {
+            border-color: var(--accent);
+            background: var(--bg-elevated);
+            color: var(--text-primary);
+            overflow: auto;
+        }
+
+        .live-edit::placeholder {
+            color: var(--text-muted);
+        }
+
         /* ── System design diagrams ── */
 
         .diagram-btn {
@@ -457,10 +492,6 @@ export class AssistantView extends LitElement {
             flex: 1;
             min-width: 0;
             color: var(--text-secondary);
-            overflow: hidden;
-            display: -webkit-box;
-            -webkit-line-clamp: 2;
-            -webkit-box-orient: vertical;
         }
 
         .aq-latest {
@@ -632,6 +663,8 @@ export class AssistantView extends LitElement {
         liveInput: { type: Object },
         answerMetas: { type: Object },
         answerQuestions: { type: Object },
+        onEditQuestion: { type: Function },
+        onEditLive: { type: Function },
         diagrams: { type: Object },
         onDrawDiagram: { type: Function },
     };
@@ -675,7 +708,19 @@ export class AssistantView extends LitElement {
         return html`
             <div class="answer-question" id="answerQuestion">
                 <span class="aq-label">${q?.diagram ? 'Diagram' : 'Answer'} ${index + 1} of ${total}</span>
-                <span class="aq-text">${q?.image ? '[screenshot] ' : ''}${q?.text || '(question not recorded)'}</span>
+                ${q?.image ? html`<span class="aq-label">[screenshot]</span>` : ''}
+                <textarea
+                    class="aq-text live-edit"
+                    id="questionEdit"
+                    rows="1"
+                    spellcheck="false"
+                    placeholder="(question not recorded)"
+                    title="Correct the question and press Enter to ask it again (Esc cancels)"
+                    data-kind="question"
+                    ?readonly=${!!q?.diagram}
+                    @keydown=${this._editKeydown}
+                    @input=${this._autosize}
+                ></textarea>
                 <button class="aq-latest" @click=${() => this._goToAnswer(total - 1)} title="Back to the newest answer">Latest ›</button>
             </div>
         `;
@@ -683,6 +728,63 @@ export class AssistantView extends LitElement {
 
     _isDrawingDiagram() {
         return Object.values(this.diagrams || {}).some(d => d.status === 'drawing');
+    }
+
+    // ── Editable questions ──
+    // The boxes show the latest text, except while the user is typing in one (so their edits and undo history stay).
+    // Enter sends the correction, Shift+Enter adds a line, Esc puts the original back.
+
+    _editTexts() {
+        const l = this.liveInput || {};
+        const q = this.answerQuestions?.[this.currentResponseIndex];
+        return { liveHeard: l.heard || '', liveSent: l.sent || '', questionEdit: q?.text || '' };
+    }
+
+    _syncEditBoxes() {
+        const texts = this._editTexts();
+        const focused = this.shadowRoot.activeElement;
+        for (const [id, text] of Object.entries(texts)) {
+            const box = this.shadowRoot.querySelector('#' + id);
+            if (!box) continue;
+            // a different answer is shown: the question box belongs to it now
+            const owner = id === 'questionEdit' ? String(this.currentResponseIndex) : '';
+            if (box === focused && box.dataset.owner === owner) continue;
+            if (box.dataset.text !== text || box.dataset.owner !== owner) {
+                box.value = text;
+                box.dataset.text = text;
+                box.dataset.owner = owner;
+                this._autosize({ target: box });
+            }
+        }
+    }
+
+    _autosize(e) {
+        const box = e.target;
+        box.style.height = 'auto';
+        box.style.height = `${Math.min(box.scrollHeight, 160)}px`;
+    }
+
+    _editKeydown(e) {
+        const box = e.target;
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            box.value = box.dataset.text || '';
+            this._autosize(e);
+            box.blur();
+            return;
+        }
+        if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+        e.preventDefault();
+        const text = box.value.trim();
+        if (!text || text === (box.dataset.text || '').trim() || box.readOnly) {
+            box.blur();
+            return;
+        }
+        box.dataset.text = text; // shows the corrected text until the new one arrives
+        box.blur();
+        const kind = box.dataset.kind;
+        if (kind === 'question') this.onEditQuestion?.(this.currentResponseIndex, text);
+        else this.onEditLive?.(kind, text);
     }
 
     _goToAnswer(index) {
@@ -741,15 +843,32 @@ export class AssistantView extends LitElement {
             <div class="live-strip" id="liveStrip">
                 <div class="live-row">
                     <span class="live-label"><span class="live-dot ${hearing || l.stage === 'sent' ? 'active' : ''}"></span>${stageText}</span>
-                    <span class="live-text ${l.heard ? '' : 'muted'}" id="liveHeard"
-                        >${heard || (l.stage === 'sent' ? '(typed / screenshot)' : '')}</span
-                    >
+                    <textarea
+                        class="live-text live-edit ${l.heard ? '' : 'muted'}"
+                        id="liveHeard"
+                        rows="1"
+                        spellcheck="false"
+                        placeholder=${hearing ? '...' : l.stage === 'sent' ? '(typed / screenshot)' : ''}
+                        title="Fix what was heard and press Enter to send it instead (Esc cancels)"
+                        data-kind="heard"
+                        @keydown=${this._editKeydown}
+                        @input=${this._autosize}
+                    ></textarea>
                 </div>
                 ${
                     l.sent
                         ? html`<div class="live-row">
-                              <span class="live-label">To ${l.backend || 'model'}</span>
-                              <span class="live-text" id="liveSent">${l.image ? '[screenshot] ' : ''}${l.sent}</span>
+                              <span class="live-label">To ${l.backend || 'model'}${l.image ? ' [screenshot]' : ''}</span>
+                              <textarea
+                                  class="live-text live-edit"
+                                  id="liveSent"
+                                  rows="1"
+                                  spellcheck="false"
+                                  title="Correct the question and press Enter to ask it again (Esc cancels)"
+                                  data-kind="sent"
+                                  @keydown=${this._editKeydown}
+                                  @input=${this._autosize}
+                              ></textarea>
                           </div>`
                         : ''
                 }
@@ -1217,6 +1336,7 @@ export class AssistantView extends LitElement {
 
     updated(changedProperties) {
         super.updated(changedProperties);
+        this._syncEditBoxes();
         // A different answer (previous/next, or a brand new one) starts at its top; only streaming into the same one keeps the position
         const shown = `${this.currentResponseIndex}/${this.responses.length}`;
         if (this._shownAnswer !== shown) {

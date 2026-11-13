@@ -26,10 +26,16 @@ let promptInputs = null; // { profile, customPrompt }, so the prompt can follow 
 
 // The system prompt for the next request. Rebuilt each time so a change to "Response length" in Settings
 // applies to the very next answer instead of waiting for a new session.
-function activeSystemPrompt() {
+// detail: a Response length for this one answer ("Longer" = detailed, "Shorter" = brief), instead of the setting
+function activeSystemPrompt(detail) {
     if (!promptInputs) return currentSystemPrompt;
     try {
-        return getSystemPrompt(promptInputs.profile, promptInputs.customPrompt, false, require('../storage').getPreferences().responseDetail);
+        return getSystemPrompt(
+            promptInputs.profile,
+            promptInputs.customPrompt,
+            false,
+            detail || require('../storage').getPreferences().responseDetail
+        );
     } catch {
         return currentSystemPrompt;
     }
@@ -86,7 +92,8 @@ let utt = null; // the utterance being heard: { id, parts: [{ promise, text }], 
 let spec = null; // early transcript of a short segment, started at the first pause: { job, frames }
 let uttCounter = 0;
 let utteranceChain = Promise.resolve(); // utterances are finished in the order they were spoken
-let pendingQuestion = '';
+let pendingParts = []; // heard but not yet sent: [{ uttId, text }], answered together
+const suppressedUtts = new Set(); // utterances the user replaced with their own corrected text
 let questionLoop = null;
 
 function resetPipeline() {
@@ -96,7 +103,8 @@ function resetPipeline() {
     utt = null;
     spec = null;
     utteranceChain = Promise.resolve();
-    pendingQuestion = '';
+    pendingParts = [];
+    suppressedUtts.clear();
     questionLoop = null;
     frameRemainder = Buffer.alloc(0);
     for (const job of whisperQueue.splice(0)) job.cancel();
@@ -583,7 +591,7 @@ function startUtterance(rms) {
     utt = { id: ++uttCounter, parts: [], bytes: 0 };
     console.log('[LocalAI] Speech started (RMS:', rms.toFixed(4), ')');
     sendToRenderer('update-status', 'Listening... (speech detected)');
-    live('hearing', '');
+    live('hearing', '', { uttId: utt.id });
 }
 
 // What has been transcribed of the current utterance so far, in order
@@ -606,7 +614,7 @@ function addPart(u, job, bytes) {
             part.text = text;
             if (gen === pipelineGen && u === utt && vad.speaking) {
                 const shown = committedText(u);
-                if (shown) live('hearing', shown);
+                if (shown) live('hearing', shown, { uttId: u.id });
             }
         },
         () => {
@@ -663,7 +671,7 @@ function endUtterance() {
         return;
     }
     sendToRenderer('update-status', 'Transcribing...');
-    live('transcribing', committedText(done));
+    live('transcribing', committedText(done), { uttId: done.id });
     finishUtterance(done, false);
 }
 
@@ -672,6 +680,8 @@ function finishUtterance(u, partial) {
     utteranceChain = utteranceChain.then(async () => {
         const results = await Promise.allSettled(u.parts.map(p => p.promise));
         if (gen !== pipelineGen || !isLocalActive) return;
+        // the user already sent their own corrected version of this speech
+        if (u.suppressed || suppressedUtts.has(u.id)) return;
         const text = results
             .filter(r => r.status === 'fulfilled')
             .map(r => r.value)
@@ -692,7 +702,7 @@ function finishUtterance(u, partial) {
             return;
         }
         if (failure) console.warn('[LocalAI] Part of the speech could not be transcribed:', failure.reason.message);
-        deliverQuestion(text);
+        deliverQuestion(text, u.id);
     });
 }
 
@@ -708,7 +718,7 @@ function requestInterim() {
     queueTranscription(pcm, 'interim').promise.then(
         text => {
             if (gen !== pipelineGen || u !== utt || !vad.speaking || !text) return;
-            live('hearing', [committedText(u), text].filter(Boolean).join(' '));
+            live('hearing', [committedText(u), text].filter(Boolean).join(' '), { uttId: u.id });
         },
         () => {}
     );
@@ -726,26 +736,30 @@ async function waitForTextAnswers() {
     for (let list = textTurns(); list.length; list = textTurns()) await Promise.allSettled(list.map(turn => turn.run));
 }
 
-function deliverQuestion(text) {
-    pendingQuestion = pendingQuestion ? `${pendingQuestion} ${text}` : text;
+const pendingText = () => pendingParts.map(part => part.text).join(' ');
+
+function deliverQuestion(text, uttId = null) {
+    pendingParts.push({ uttId, text });
     if (questionLoop || textTurns().length) {
         // an answer is still being written: this question is answered right after it, not on top of it
-        live('heard', pendingQuestion, { queued: true });
+        live('heard', pendingText(), { queued: true, uttIds: pendingParts.map(part => part.uttId).filter(Boolean) });
         sendToRenderer('update-status', 'Heard the next question - answering it after the current answer');
     }
     if (questionLoop) return;
     const gen = pipelineGen;
     questionLoop = (async () => {
         try {
-            while (pendingQuestion && gen === pipelineGen && isLocalActive) {
+            while (pendingParts.length && gen === pipelineGen && isLocalActive) {
                 await waitForTextAnswers();
-                if (gen !== pipelineGen || !isLocalActive || !pendingQuestion) break;
-                const question = pendingQuestion;
-                pendingQuestion = '';
-                live('heard', question);
+                if (gen !== pipelineGen || !isLocalActive || !pendingParts.length) break;
+                const parts = pendingParts;
+                pendingParts = [];
+                const question = parts.map(part => part.text).join(' ');
+                const uttIds = parts.map(part => part.uttId).filter(Boolean);
+                live('heard', question, { uttIds });
                 sendToRenderer('update-status', 'Generating response...');
                 try {
-                    await sendToLlama(question, { spoken: true });
+                    await sendToLlama(question, { spoken: true, uttIds });
                 } catch (error) {
                     // runTurn already showed the failure
                     console.error('[LocalAI] Response error:', error);
@@ -942,6 +956,7 @@ function trimHistory() {
 // ── Turns: one question (typed, spoken or a screenshot) and its answer ──
 
 let lastTurn = null; // the newest question, kept so it can be answered again
+const allTurns = new Map(); // turnId -> turn, so an earlier question can be corrected and asked again
 const activeTurns = new Set(); // turns whose answer is being generated right now
 let turnCounter = 0;
 
@@ -951,12 +966,16 @@ const REANSWER_MODES = {
         note: 'Give a fresh answer to the same question, taking a different angle or wording than your previous one.',
         status: 'Regenerating...',
     },
+    // answered exactly as with Response length = Detailed, whatever the setting is
     longer: {
-        note: 'Give a longer, more detailed answer to the same question than your previous one: more explanation, reasoning and concrete examples.',
-        status: 'Making it longer...',
+        detail: 'detailed',
+        note: 'The candidate asked for the detailed version of your answer to this question. It must be clearly longer and deeper than your previous answer: explain the reasoning step by step, give concrete examples, and for technical or coding questions give the approach, full code, time and space complexity, edge cases and trade-offs. Structure it with headings or bullets.',
+        status: 'Making it detailed...',
     },
+    // answered exactly as with Response length = Brief
     shorter: {
-        note: 'Give a much shorter answer to the same question: just the key point, in one to three sentences.',
+        detail: 'brief',
+        note: 'The candidate asked for the short version of your answer to this question: one to three sentences with just the key point, ready to say aloud. No headings, no lists, no code unless the question is only about code.',
         status: 'Making it shorter...',
     },
     backup: { note: '', status: 'Asking the backup model...', forceBackup: true },
@@ -973,7 +992,7 @@ async function runTurn(userMessage, historyText, opts = {}) {
     // Every answer has its own id: the window puts its text in its own slot, so answers written at the same time
     // (a screenshot and a spoken question) never write over each other
     const turnId = ++turnCounter;
-    live('sent', text, { backend: backendLabel, image: !!opts.image, turnId });
+    live('sent', text, { backend: backendLabel, image: !!opts.image, turnId, uttIds: opts.uttIds || [] });
     if (opts.image) sendToRenderer('update-status', 'Analyzing image...');
     else if (opts.status) sendToRenderer('update-status', opts.status);
 
@@ -986,6 +1005,8 @@ async function runTurn(userMessage, historyText, opts = {}) {
         historyText: text,
         image: !!opts.image,
         spoken: !!opts.spoken,
+        imagePrompts: opts.imagePrompts || null, // the screenshot instruction for each Response length
+        uttIds: opts.uttIds || [], // the speech this question came from
         completed: false,
         entry,
         answerEntry: null,
@@ -996,7 +1017,7 @@ async function runTurn(userMessage, historyText, opts = {}) {
     lastTurn = turn;
 
     // Built right now, before any await, so a question asked while this one is still being answered cannot leak into it
-    const system = [activeSystemPrompt() || 'You are a helpful assistant.', historyNote(), opts.spoken ? SPOKEN_NOTE : '', opts.note]
+    const system = [activeSystemPrompt(opts.detail) || 'You are a helpful assistant.', historyNote(), opts.spoken ? SPOKEN_NOTE : '', opts.note]
         .filter(Boolean)
         .join('\n\n');
     // A question still being answered (a screenshot being worked on) is left out: the model would take it as an open
@@ -1015,7 +1036,13 @@ async function runTurn(userMessage, historyText, opts = {}) {
                 messages,
                 partial => {
                     if (sessionEnded() || turn.controller.signal.aborted) return;
-                    sendToRenderer(isFirst ? 'new-response' : 'update-response', { turnId, text: partial, question: text, image: turn.image });
+                    sendToRenderer(isFirst ? 'new-response' : 'update-response', {
+                        turnId,
+                        text: partial,
+                        question: text,
+                        image: turn.image,
+                        replaces: opts.replaces || null, // a corrected question: its answer goes in the old one's place
+                    });
                     isFirst = false;
                 },
                 { forceBackup: !!opts.forceBackup, signal: turn.controller.signal, onMeta: meta => (turn.meta = meta) }
@@ -1062,6 +1089,8 @@ async function runTurn(userMessage, historyText, opts = {}) {
         }
     })();
     turn.run = run;
+    allTurns.set(turnId, turn);
+    if (allTurns.size > 500) allTurns.delete(allTurns.keys().next().value);
     activeTurns.add(turn);
     run.then(
         () => activeTurns.delete(turn),
@@ -1075,7 +1104,10 @@ const SPOKEN_NOTE =
     'The user\'s message is a live speech-recognition transcript of what the interviewer just said. It can contain mis-heard words, especially technical terms and names (for example "Cuba Nets" for Kubernetes, "Z set" for ZSET, "revalue" for rvalue, "Kdrant" for Qdrant). Read it by meaning, answer what the interviewer most likely asked, and never point out the transcription mistakes.';
 
 async function sendToLlama(transcription, options = {}) {
-    const result = await runTurn({ role: 'user', content: transcription.trim() }, transcription, { spoken: !!options.spoken });
+    const result = await runTurn({ role: 'user', content: transcription.trim() }, transcription, {
+        spoken: !!options.spoken,
+        uttIds: options.uttIds,
+    });
     return result;
 }
 
@@ -1121,7 +1153,18 @@ async function reanswerLast(mode) {
         if (at !== -1) h.splice(at, 1);
     }
     try {
-        const result = await runTurn(turn.userMessage, turn.historyText, {
+        // a screenshot asked again in another length gets that length's screenshot instruction too
+        let userMessage = turn.userMessage;
+        const imagePrompt = config.detail && turn.imagePrompts?.[config.detail];
+        if (turn.image && imagePrompt && Array.isArray(userMessage.content)) {
+            userMessage = {
+                ...userMessage,
+                content: userMessage.content.map(part => (part.type === 'text' ? { type: 'text', text: imagePrompt } : part)),
+            };
+        }
+        const result = await runTurn(userMessage, turn.historyText, {
+            detail: config.detail,
+            imagePrompts: turn.imagePrompts,
             spoken: turn.spoken,
             image: turn.image,
             note: config.note,
@@ -1607,7 +1650,7 @@ async function sendLocalText(text) {
     }
 }
 
-async function sendLocalImage(base64Data, prompt) {
+async function sendLocalImage(base64Data, prompt, imagePrompts = null) {
     if (!hasActiveLlm()) {
         return { success: false, error: 'No active local session' };
     }
@@ -1627,11 +1670,86 @@ async function sendLocalImage(base64Data, prompt) {
     };
 
     try {
-        const result = await runTurn(userMessage, question, { image: true });
+        const result = await runTurn(userMessage, question, { image: true, imagePrompts });
         return { success: true, text: result.text || '', model: llamaModel, cancelled: !!result.cancelled };
     } catch (error) {
         return { success: false, error: error.message };
     }
+}
+
+// ── Corrections by the user (the editable question boxes) ──
+
+function cleanEdit(text) {
+    return typeof text === 'string' ? text.replace(/\s+$/g, '').replace(/^\s+/g, '').slice(0, 8000) : '';
+}
+
+// A question that was already sent, corrected: its answer is stopped if still being written, the old question and
+// answer leave the conversation, and the corrected question is answered in the same place.
+async function editQuestion(turnId, text) {
+    const question = cleanEdit(text);
+    if (!question) return { success: false, error: 'The question is empty.' };
+    if (!hasActiveLlm()) return { success: false, error: 'No active session' };
+    const turn = allTurns.get(Number(turnId));
+    if (!turn) return { success: false, error: 'That question is no longer available.' };
+    if (activeTurns.has(turn)) {
+        turn.controller.abort();
+        await Promise.allSettled([turn.run]);
+    }
+    const h = localConversationHistory;
+    for (const item of [turn.answerEntry, turn.entry]) {
+        const at = item ? h.lastIndexOf(item) : -1;
+        if (at !== -1) h.splice(at, 1);
+    }
+    let userMessage = { role: 'user', content: question };
+    if (turn.image && Array.isArray(turn.userMessage.content)) {
+        // a screenshot: same image, corrected instruction
+        userMessage = {
+            ...turn.userMessage,
+            content: turn.userMessage.content.map(part => (part.type === 'text' ? { type: 'text', text: question } : part)),
+        };
+    }
+    try {
+        const result = await runTurn(userMessage, question, {
+            spoken: turn.spoken,
+            image: turn.image,
+            imagePrompts: turn.imagePrompts,
+            uttIds: turn.uttIds,
+            replaces: turn.id,
+            status: 'Answering the corrected question...',
+        });
+        return { success: !result.cancelled, cancelled: !!result.cancelled };
+    } catch (error) {
+        return { success: false, error: error.message };
+    }
+}
+
+// Speech corrected by the user before it was sent (or while it is still being heard): their text is sent instead,
+// and the automatic transcript of that speech is dropped, so the question is not answered twice.
+async function replaceUtterance(uttId, text) {
+    const question = cleanEdit(text);
+    if (!question) return { success: false, error: 'The question is empty.' };
+    if (!hasActiveLlm()) return { success: false, error: 'No active session' };
+    const id = Number(uttId);
+    // already sent meanwhile: correct that question instead
+    const sent = [...allTurns.values()].reverse().find(turn => turn.uttIds.includes(id));
+    if (sent) return editQuestion(sent.id, question);
+    // waiting to be sent: replace it there
+    // waiting to be sent: the box showed all the waiting parts joined, so the corrected text replaces all of them
+    if (pendingParts.some(part => part.uttId === id)) {
+        pendingParts = [{ uttId: null, text: question }];
+        return { success: true, queued: true };
+    }
+    suppressedUtts.add(id);
+    if (utt && utt.id === id) {
+        // still being heard: what was said so far is replaced by the user's text; speech from now on is a new question
+        utt.suppressed = true;
+        spec?.job.cancel();
+        spec = null;
+        if (seg) seg = newSegment([]);
+        utt = { id: ++uttCounter, parts: [], bytes: 0 };
+    }
+    deliverQuestion(question, null);
+    return { success: true };
 }
 
 // Read-only copy of the conversation for the diagram feature (diagram.js); it never changes anything here
@@ -1646,6 +1764,8 @@ function getConversationForDiagram() {
 
 module.exports = {
     getConversationForDiagram,
+    editQuestion,
+    replaceUtterance,
     initializeLocalSession,
     cancelLocalInitialization,
     processLocalAudio,

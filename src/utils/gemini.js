@@ -1212,7 +1212,7 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
         }
     });
 
-    ipcMain.handle('send-image-content', async (event, { data, prompt }) => {
+    ipcMain.handle('send-image-content', async (event, { data, prompt, prompts }) => {
         try {
             if (!data || typeof data !== 'string') {
                 console.error('Invalid image data received');
@@ -1237,7 +1237,13 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
             }
 
             if (currentProviderMode === 'local') {
-                const result = await getLocalAi().sendLocalImage(data, prompt);
+                // the screenshot instruction for each Response length, so "Longer"/"Shorter" can use the right one
+                const lengths = {};
+                if (prompts && typeof prompts === 'object') {
+                    for (const key of ['brief', 'balanced', 'detailed'])
+                        if (typeof prompts[key] === 'string') lengths[key] = prompts[key].slice(0, 4000);
+                }
+                const result = await getLocalAi().sendLocalImage(data, prompt, Object.keys(lengths).length ? lengths : null);
                 return result;
             }
 
@@ -1247,6 +1253,18 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
             console.error('Error sending image:', error);
             return { success: false, error: error.message };
         }
+    });
+
+    // the user corrected a question in the window (see localai.editQuestion / replaceUtterance)
+    ipcMain.handle('edit-question', async (_event, turnId, text) => {
+        if (currentProviderMode !== 'local' || !Number.isInteger(turnId) || typeof text !== 'string')
+            return { success: false, error: 'Not available' };
+        return getLocalAi().editQuestion(turnId, text);
+    });
+    ipcMain.handle('replace-utterance', async (_event, uttId, text) => {
+        if (currentProviderMode !== 'local' || !Number.isInteger(uttId) || typeof text !== 'string')
+            return { success: false, error: 'Not available' };
+        return getLocalAi().replaceUtterance(uttId, text);
     });
 
     ipcMain.handle('send-text-message', async (event, text) => {

@@ -723,6 +723,7 @@ async function captureManualScreenshot(imageQuality = null) {
                 const result = await ipcRenderer.invoke('send-image-content', {
                     data: base64data,
                     prompt: screenshotPrompt,
+                    prompts: SCREENSHOT_PROMPTS,
                 });
 
                 if (result.success) {
