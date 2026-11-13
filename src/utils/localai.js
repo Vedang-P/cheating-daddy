@@ -729,7 +729,9 @@ function requestInterim() {
 // A screenshot answer runs alongside: it never holds up what the interviewer says, and the interviewer never holds it up.
 
 function textTurns() {
-    return [...activeTurns].filter(turn => !turn.image);
+    // screenshots and re-answers (Longer, Shorter, Regenerate, Backup, a corrected question) run alongside: a new
+    // question from the interviewer never waits for them
+    return [...activeTurns].filter(turn => !turn.image && !turn.alongside);
 }
 
 async function waitForTextAnswers() {
@@ -1004,6 +1006,7 @@ async function runTurn(userMessage, historyText, opts = {}) {
         userMessage,
         historyText: text,
         image: !!opts.image,
+        alongside: !!opts.alongside,
         spoken: !!opts.spoken,
         imagePrompts: opts.imagePrompts || null, // the screenshot instruction for each Response length
         uttIds: opts.uttIds || [], // the speech this question came from
@@ -1171,6 +1174,7 @@ async function reanswerLast(mode) {
             status: config.status,
             forceBackup: config.forceBackup,
             mode,
+            alongside: true,
         });
         return { success: !result.cancelled, cancelled: !!result.cancelled };
     } catch (error) {
@@ -1715,6 +1719,7 @@ async function editQuestion(turnId, text) {
             imagePrompts: turn.imagePrompts,
             uttIds: turn.uttIds,
             replaces: turn.id,
+            alongside: true,
             status: 'Answering the corrected question...',
         });
         return { success: !result.cancelled, cancelled: !!result.cancelled };
