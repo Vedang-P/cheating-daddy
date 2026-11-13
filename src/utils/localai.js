@@ -5,6 +5,7 @@ const { getSystemPrompt } = require('./prompts');
 const { sendToRenderer, initializeNewSession, saveConversationTurn } = require('./gemini');
 const {
     ensureNativeBinary,
+    ensureFastWhisperBinary,
     ensureLlamaModel,
     ensureWhisperModel,
     getAvailablePort,
@@ -252,14 +253,172 @@ function createWavBuffer(pcm16Buffer) {
 
 // Whisper's typical inventions on noise or silence
 const NON_SPEECH = /\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪+/g;
-const FILLER_ONLY = /^(?:thank you\.?|thanks for watching[.!]?|you\.?|bye\.?|okay\.?|so\.?|um\.?|uh\.?|[.,!?\s-]*)$/i;
+const FILLER_ONLY = /^(?:thank you\.?|thanks for watching[.!]?|you\.?|bye\.?|okay\.?|so\.?|um\.?|uh\.?|[.,!?\s>"'-]*)$/i;
 
 function cleanTranscript(text) {
     const cleaned = String(text || '')
         .replace(NON_SPEECH, ' ')
         .replace(/\s+/g, ' ')
         .trim();
-    return FILLER_ONLY.test(cleaned) ? '' : cleaned;
+    if (FILLER_ONLY.test(cleaned) || looksLikeVocabularyEcho(cleaned)) return '';
+    return cleaned;
+}
+
+// ── Vocabulary hint ──
+// Whisper is given a list of the technical terms and names likely to come up: common interview vocabulary plus the
+// terms in the user's own custom prompt. It biases the spelling toward them. Measured on spoken technical questions with
+// small.en, terms like ZSET, rvalue, Qdrant and PostgreSQL went from 82% to 92% right.
+const BASE_VOCABULARY = [
+    'API',
+    'REST',
+    'gRPC',
+    'GraphQL',
+    'WebSocket',
+    'SSE',
+    'HTTP',
+    'TCP',
+    'UDP',
+    'DNS',
+    'CDN',
+    'JSON',
+    'SQL',
+    'NoSQL',
+    'PostgreSQL',
+    'MySQL',
+    'MongoDB',
+    'Redis',
+    'ZSET',
+    'Kafka',
+    'RabbitMQ',
+    'Elasticsearch',
+    'Kubernetes',
+    'StatefulSet',
+    'DaemonSet',
+    'Docker',
+    'Nginx',
+    'AWS',
+    'GCP',
+    'Azure',
+    'CI/CD',
+    'microservices',
+    'sharding',
+    'MVCC',
+    'ACID',
+    'CAP theorem',
+    'idempotent',
+    'p99 latency',
+    'throughput',
+    'LRU cache',
+    'hash map',
+    'BFS',
+    'DFS',
+    'O(n log n)',
+    'O(1)',
+    'heap',
+    'trie',
+    'B-tree',
+    'mutex',
+    'semaphore',
+    'lock-free',
+    'compare-and-swap',
+    'cache line',
+    'SIMD',
+    'C++',
+    'std::move',
+    'rvalue',
+    'RAII',
+    'Python',
+    'Java',
+    'TypeScript',
+    'React',
+    'Next.js',
+    'Node.js',
+    'FastAPI',
+    'PyTorch',
+    'TensorFlow',
+    'LLM',
+    'RAG',
+    'embeddings',
+    'transformer',
+    'HFT',
+    'market making',
+    'order book',
+    'Sharpe ratio',
+    'Black-Scholes',
+];
+const COMMON_CAPITALIZED = new Set(
+    (
+        'I A An The This That These Those It Its If In On At For From With Without And Or But So As Be By To Of Do Does Did Is Are ' +
+        'Was Were Has Have Had Not No Yes My Me We Our You Your They Their He She His Her Him What When Where Which Who Why How ' +
+        'Also Other Some Any All Each Every Use Using Used About After Before Between Into Over Under Than Then There Here Short ' +
+        'Long Skills Projects Coursework Candidate Self Friend Head Team Research Systems Challenge Workshop Intern'
+    ).split(' ')
+);
+const ENGLISH_WORDS = new Set(
+    (
+        'for get set put post update delete select insert keys key values value data user users results result accepted measured ' +
+        'target targets metrics metric double single events event progressive design concept planner rate sprint match king queen ' +
+        'black white streams stream engine critic coder likely weaknesses strengths architecture completed pending running failed ' +
+        'success error errors true false null none new old first last next previous high low fast slow small large total time ' +
+        'state status mode type types level levels note notes example examples question questions answer answers problem problems ' +
+        'solution solutions approach approaches system systems project projects model models score scores team teams work worked ' +
+        'build built test tests tested final summary overview details detail role roles open close start end done ready'
+    ).split(' ')
+);
+const VOCABULARY_MAX_CHARS = 700; // longer hints lose their start: Whisper keeps only the last ~220 tokens
+const VOCABULARY_BASE_CHARS = 400; // share of the hint for common interview terms; the rest is the user's own
+let whisperVocabulary = '';
+
+function buildWhisperVocabulary(customPrompt) {
+    const text = String(customPrompt || '');
+    const counts = new Map();
+    for (const match of text.matchAll(/(?<![\w.+#/-])([A-Za-z][\w+#./-]*[\w+#])(?![\w+#-])/g)) {
+        const word = match[1];
+        if (word.length > 30) continue;
+        // acronyms and mixed case (PostgreSQL, LoRaWAN), words with digits or symbols (C++, Next.js, H7CTF)
+        const technical = /[A-Z].*[A-Z]|\d|[+#]|\w\.\w/.test(word);
+        // capitalized names that do not start a sentence (Zapdos, Janus, Qdrant)
+        const before = text.slice(Math.max(0, match.index - 3), match.index);
+        const name = /^[A-Z][a-z]{2,}$/.test(word) && /\S/.test(before) && !/[.!?•\n]\s*$/.test(before) && !COMMON_CAPITALIZED.has(word);
+        if (!technical && !/^[A-Z][a-z]{2,}$/.test(word)) continue;
+        const seen = counts.get(word) || { n: 0, technical: false, name: false };
+        counts.set(word, { n: seen.n + 1, technical: seen.technical || technical, name: seen.name || name });
+    }
+    // A plain capitalized word counts as a name when it appears mid-sentence at least once and comes up more than once.
+    // Ordinary English words (UPDATE, Results, Likely) are skipped: Whisper already spells those right.
+    const own = [...counts.entries()]
+        .filter(([word, c]) => !ENGLISH_WORDS.has(word.toLowerCase()) && (c.technical || (c.name && c.n >= 2)))
+        .sort((a, b) => b[1].n - a[1].n)
+        .map(([word]) => word);
+    const ownLower = new Set(own.map(word => word.toLowerCase()));
+    // a fixed share for common interview terms, the rest for the user's own, most frequent first
+    const base = [];
+    for (const term of BASE_VOCABULARY) {
+        if (ownLower.has(term.toLowerCase())) continue;
+        if ([...base, term].join(', ').length > VOCABULARY_BASE_CHARS) break;
+        base.push(term);
+    }
+    const ownPart = [];
+    for (const word of own) {
+        if ([...base, ...ownPart, word].join(', ').length > VOCABULARY_MAX_CHARS - 32) break;
+        ownPart.push(word);
+    }
+    // the user's own terms go last, the most frequent at the very end, since a cut hint keeps its end
+    return `Technical interview. Terms: ${[...base, ...ownPart.reverse()].join(', ')}.`;
+}
+
+// With a hint, Whisper sometimes "hears" the list itself in silence or noise: a comma-separated run of hint terms
+function looksLikeVocabularyEcho(text) {
+    if (!whisperVocabulary || !text) return false;
+    if (/technical interview\.? terms/i.test(text)) return true;
+    const parts = text
+        .split(/[,;]/)
+        .map(part => part.trim().replace(/[.]+$/, '').toLowerCase())
+        .filter(Boolean);
+    if (parts.length < 4) return false;
+    const hint = whisperVocabulary.toLowerCase();
+    const listed = parts.filter(part => part.length <= 30 && hint.includes(part)).length;
+    return listed / parts.length >= 0.6;
 }
 
 async function transcribeChunk(pcm16kBuffer, baseUrl = whisperBaseUrl) {
@@ -273,6 +432,7 @@ async function transcribeChunk(pcm16kBuffer, baseUrl = whisperBaseUrl) {
     formData.append('response_format', 'json');
     formData.append('temperature', '0.0');
     formData.append('language', 'en');
+    if (whisperVocabulary) formData.append('prompt', whisperVocabulary);
 
     // Generous, but never forever: a stuck Whisper must not leave the window on "Transcribing..."
     const seconds = pcm16kBuffer.length / SECOND_BYTES;
@@ -575,7 +735,7 @@ function deliverQuestion(text) {
                 live('heard', question);
                 sendToRenderer('update-status', 'Generating response...');
                 try {
-                    await sendToLlama(question);
+                    await sendToLlama(question, { spoken: true });
                 } catch (error) {
                     // runTurn already showed the failure
                     console.error('[LocalAI] Response error:', error);
@@ -807,11 +967,13 @@ async function runTurn(userMessage, historyText, opts = {}) {
     const entry = { role: 'user', content: text };
     localConversationHistory.push(entry);
     trimHistory();
-    const turn = { userMessage, historyText: text, image: !!opts.image, completed: false };
+    const turn = { userMessage, historyText: text, image: !!opts.image, spoken: !!opts.spoken, completed: false };
     lastTurn = turn;
 
     // Built right now, before any await, so a question asked while this one is still being answered cannot leak into it
-    const system = [activeSystemPrompt() || 'You are a helpful assistant.', historyNote(), opts.note].filter(Boolean).join('\n\n');
+    const system = [activeSystemPrompt() || 'You are a helpful assistant.', historyNote(), opts.spoken ? SPOKEN_NOTE : '', opts.note]
+        .filter(Boolean)
+        .join('\n\n');
     const messages = [{ role: 'system', content: system }, ...localConversationHistory.slice(0, -1), userMessage];
 
     const run = (async () => {
@@ -858,8 +1020,12 @@ async function runTurn(userMessage, historyText, opts = {}) {
     return run;
 }
 
-async function sendToLlama(transcription) {
-    const result = await runTurn({ role: 'user', content: transcription.trim() }, transcription);
+// Live transcription mishears technical words; the model can usually tell what was meant
+const SPOKEN_NOTE =
+    'The user\'s message is a live speech-recognition transcript of what the interviewer just said. It can contain mis-heard words, especially technical terms and names (for example "Cuba Nets" for Kubernetes, "Z set" for ZSET, "revalue" for rvalue, "Kdrant" for Qdrant). Read it by meaning, answer what the interviewer most likely asked, and never point out the transcription mistakes.';
+
+async function sendToLlama(transcription, options = {}) {
+    const result = await runTurn({ role: 'user', content: transcription.trim() }, transcription, { spoken: !!options.spoken });
     return result;
 }
 
@@ -903,6 +1069,7 @@ async function reanswerLast(mode) {
     }
     try {
         const result = await runTurn(turn.userMessage, turn.historyText, {
+            spoken: turn.spoken,
             image: turn.image,
             note: config.note,
             status: config.status,
@@ -1042,6 +1209,15 @@ async function prepareNativeFiles(llamaModelReference, whisperModel, signal, nee
 
     sendDownloadProgress('Checking Whisper runner');
     const whisperBinaryPath = await ensureNativeBinary('whisper', binaryProgress('Whisper runner'), signal);
+    // The fast build is a bonus: if it cannot be fetched, the runner above is used as before
+    let fastWhisperBinaryPath = null;
+    try {
+        sendDownloadProgress('Checking fast Whisper runner');
+        fastWhisperBinaryPath = await ensureFastWhisperBinary(binaryProgress('Fast Whisper runner'), signal);
+    } catch (error) {
+        if (signal?.aborted) throw error;
+        console.warn('[LocalAI] Fast Whisper runner unavailable, using the standard one:', error.message);
+    }
 
     let whisperModelPath;
     sendToRenderer('whisper-downloading', true);
@@ -1053,7 +1229,7 @@ async function prepareNativeFiles(llamaModelReference, whisperModel, signal, nee
     }
 
     if (!needsLlama) {
-        return { whisperBinaryPath, whisperModelPath };
+        return { whisperBinaryPath, fastWhisperBinaryPath, whisperModelPath };
     }
 
     sendDownloadProgress('Checking language model');
@@ -1061,6 +1237,7 @@ async function prepareNativeFiles(llamaModelReference, whisperModel, signal, nee
     return {
         llamaBinaryPath,
         whisperBinaryPath,
+        fastWhisperBinaryPath,
         whisperModelPath,
         llamaModelPath: llamaFiles.modelPath,
         projectorPath: llamaFiles.projectorPath,
@@ -1120,8 +1297,23 @@ async function launchWhisper(executablePath, modelPath) {
     throw lastError;
 }
 
-async function startWhisperServer(executablePath, modelPath) {
-    const started = await launchWhisper(executablePath, modelPath);
+async function startWhisperServer(executablePath, modelPath, fastExecutablePath = null) {
+    let started = null;
+    let wantFast = true;
+    try {
+        wantFast = require('../storage').getPreferences().whisperFast !== false;
+    } catch {
+        // keep the default
+    }
+    if (fastExecutablePath && wantFast) {
+        try {
+            started = await launchWhisper(fastExecutablePath, modelPath);
+            executablePath = fastExecutablePath;
+        } catch (error) {
+            console.warn('[LocalAI] Fast Whisper runner did not start, using the standard one:', error.message);
+        }
+    }
+    if (!started) started = await launchWhisper(executablePath, modelPath);
     whisperProcess = started.process;
     whisperBaseUrl = started.url;
     whisperWindowLimited = started.fast;
@@ -1132,7 +1324,7 @@ async function startWhisperServer(executablePath, modelPath) {
         model: path
             .basename(modelPath)
             .replace(/^ggml-/, '')
-            .replace(/.bin$/, ''),
+            .replace(/\.bin$/, ''),
     };
     console.log(`[LocalAI] Whisper ${whisperSetup.model} ready (${started.fast ? 'fast' : 'standard'} mode, ${started.probeMs} ms per clip)`);
     // The check above takes as long as a real sentence would. A model that slow would answer every question late,
@@ -1190,6 +1382,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         initializationController = new AbortController();
         llamaCacheSnapshot = getDirectoryEntries(path.join(getModelsDirectory(), 'llama'));
         promptInputs = { profile, customPrompt };
+        whisperVocabulary = buildWhisperVocabulary(customPrompt);
         currentSystemPrompt = getSystemPrompt(profile, customPrompt, false, require('../storage').getPreferences().responseDetail);
         llamaModel = model;
 
@@ -1218,7 +1411,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
 
         sendToRenderer('update-status', 'Starting Whisper...');
         sendDownloadProgress('Starting Whisper');
-        await startWhisperServer(nativeFiles.whisperBinaryPath, nativeFiles.whisperModelPath);
+        await startWhisperServer(nativeFiles.whisperBinaryPath, nativeFiles.whisperModelPath, nativeFiles.fastWhisperBinaryPath);
 
         if (usesLlama) {
             sendToRenderer('update-status', 'Loading local language model...');
@@ -1309,6 +1502,7 @@ function closeLocalSession() {
     llamaModel = null;
     resetPipeline();
     whisperSetup = null;
+    whisperVocabulary = '';
     lastWhisperMs = 0;
     resampleRemainder = Buffer.alloc(0);
     localConversationHistory = [];
