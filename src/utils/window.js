@@ -156,7 +156,12 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessi
     if (keybinds.toggleVisibility) {
         try {
             globalShortcut.register(keybinds.toggleVisibility, () => {
-                if (mainWindow.isVisible()) {
+                if (mainWindow.isDestroyed()) return;
+                if (mainWindow.isMinimized()) {
+                    // The window has no taskbar button, so a minimized window can only be brought back from here
+                    mainWindow.restore();
+                    mainWindow.showInactive();
+                } else if (mainWindow.isVisible()) {
                     mainWindow.hide();
                 } else {
                     mainWindow.showInactive();
@@ -310,7 +315,9 @@ function setupWindowIpcHandlers(mainWindow, sendToRenderer, geminiSessionRef) {
 
     ipcMain.handle('window-minimize', () => {
         if (!mainWindow.isDestroyed()) {
-            mainWindow.minimize();
+            // Hide instead of minimize: the window is not on the taskbar, so a minimized one could not be found again.
+            // The show/hide shortcut (Ctrl+\ by default) brings it back.
+            mainWindow.hide();
         }
     });
 
