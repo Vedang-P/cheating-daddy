@@ -273,6 +273,51 @@ export class AssistantView extends LitElement {
             background: #444444;
         }
 
+        /* ── The question of an older answer, when going back through the conversation ── */
+
+        .answer-question {
+            display: flex;
+            align-items: baseline;
+            gap: var(--space-sm);
+            padding: var(--space-xs) var(--space-md);
+            border-bottom: 1px solid var(--border);
+            background: var(--bg-surface);
+            font-size: var(--font-size-xs);
+        }
+
+        .aq-label {
+            flex-shrink: 0;
+            color: var(--accent);
+            font-family: var(--font-mono);
+            white-space: nowrap;
+        }
+
+        .aq-text {
+            flex: 1;
+            min-width: 0;
+            color: var(--text-secondary);
+            overflow: hidden;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+        }
+
+        .aq-latest {
+            flex-shrink: 0;
+            background: none;
+            border: 1px solid var(--border);
+            border-radius: var(--radius-sm);
+            color: var(--text-muted);
+            cursor: pointer;
+            font-size: var(--font-size-xs);
+            padding: 1px 6px;
+        }
+
+        .aq-latest:hover {
+            color: var(--text-primary);
+            border-color: var(--text-muted);
+        }
+
         /* ── Response navigation strip ── */
 
         .response-nav {
@@ -425,7 +470,30 @@ export class AssistantView extends LitElement {
         isAnalyzing: { type: Boolean, state: true },
         liveInput: { type: Object },
         answerMetas: { type: Object },
+        answerQuestions: { type: Object },
     };
+
+    // Going back through the conversation: shows what was asked for the answer on screen, and a way back to the newest
+    _renderQuestion() {
+        const total = this.responses.length;
+        const index = this.currentResponseIndex;
+        if (!total || index < 0 || index >= total - 1) return '';
+        const q = this.answerQuestions?.[index];
+        return html`
+            <div class="answer-question" id="answerQuestion">
+                <span class="aq-label">Answer ${index + 1} of ${total}</span>
+                <span class="aq-text">${q?.image ? '[screenshot] ' : ''}${q?.text || '(question not recorded)'}</span>
+                <button class="aq-latest" @click=${() => this._goToAnswer(total - 1)} title="Back to the newest answer">Latest ›</button>
+            </div>
+        `;
+    }
+
+    _goToAnswer(index) {
+        if (index < 0 || index >= this.responses.length || index === this.currentResponseIndex) return;
+        this.currentResponseIndex = index;
+        this.dispatchEvent(new CustomEvent('response-index-changed', { detail: { index } }));
+        this.requestUpdate();
+    }
 
     _fmtSeconds(ms) {
         return ms == null ? '-' : `${(ms / 1000).toFixed(1)}s`;
@@ -446,10 +514,12 @@ export class AssistantView extends LitElement {
             cost,
         ].filter(Boolean);
         const again = mode => window.require('electron').ipcRenderer.invoke('reanswer-last', mode);
+        // the buttons answer the newest question again, so they only make sense under the newest answer
+        const onLatest = this.currentResponseIndex === this.responses.length - 1;
         return html`
             <div class="answer-bar">
                 <span class="answer-meta ${meta.backup ? 'backup' : ''}">${parts.join(' · ')}</span>
-                <span class="answer-actions">
+                <span class="answer-actions" ?hidden=${!onLatest}>
                     <button title="Answer again (Ctrl+Alt+R)" @click=${() => again('regenerate')}>Regenerate</button>
                     <button title="More detail (Ctrl+Alt+L)" @click=${() => again('longer')}>Longer</button>
                     <button title="Shorter (Ctrl+Alt+S)" @click=${() => again('shorter')}>Shorter</button>
@@ -659,6 +729,9 @@ export class AssistantView extends LitElement {
         if (window.captureManualScreenshot) {
             this.isAnalyzing = true;
             this._responseCountWhenStarted = this.responses.length;
+            // never stuck: a screenshot that could not be taken produces no answer at all
+            clearTimeout(this._analyzeTimer);
+            this._analyzeTimer = setTimeout(() => (this.isAnalyzing = false), 90000);
             window.captureManualScreenshot();
         }
     }
@@ -837,9 +910,16 @@ export class AssistantView extends LitElement {
             }
         }
 
-        if (changedProperties.has('responses') && this.isAnalyzing) {
-            if (this.responses.length > this._responseCountWhenStarted) {
-                this.isAnalyzing = false;
+        // The button stops "analyzing" when the screenshot's own answer (or an error) shows up; an answer to the
+        // interviewer arriving in the meantime does not count
+        if ((changedProperties.has('responses') || changedProperties.has('answerQuestions')) && this.isAnalyzing) {
+            for (let i = this._responseCountWhenStarted; i < this.responses.length; i++) {
+                const q = this.answerQuestions?.[i];
+                const text = typeof this.responses[i] === 'string' ? this.responses[i] : '';
+                if (q?.image || !q?.text || text.startsWith('Error')) {
+                    this.isAnalyzing = false;
+                    break;
+                }
             }
         }
     }
@@ -867,49 +947,11 @@ export class AssistantView extends LitElement {
     }
 
     render() {
-        const hasMultipleResponses = this.responses.length > 1;
-
+        // the arrows for moving between answers are in the top bar (CheatingDaddyApp.renderLiveBar)
         return html`
-            ${this._renderLive()}
+            ${this._renderLive()} ${this._renderQuestion()}
             <div class="response-container" id="responseContainer"></div>
             ${this._renderAnswerBar()}
-            ${
-                hasMultipleResponses
-                    ? html`
-                          <div class="response-nav">
-                              <button
-                                  class="nav-btn"
-                                  @click=${this.navigateToPreviousResponse}
-                                  ?disabled=${this.currentResponseIndex <= 0}
-                                  title="Previous response"
-                              >
-                                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                                      <path
-                                          fill-rule="evenodd"
-                                          d="M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z"
-                                          clip-rule="evenodd"
-                                      />
-                                  </svg>
-                              </button>
-                              <span class="response-counter">${this.currentResponseIndex + 1} of ${this.responses.length}</span>
-                              <button
-                                  class="nav-btn"
-                                  @click=${this.navigateToNextResponse}
-                                  ?disabled=${this.currentResponseIndex >= this.responses.length - 1}
-                                  title="Next response"
-                              >
-                                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                                      <path
-                                          fill-rule="evenodd"
-                                          d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"
-                                          clip-rule="evenodd"
-                                      />
-                                  </svg>
-                              </button>
-                          </div>
-                      `
-                    : ''
-            }
 
             <div class="input-bar">
                 <div class="input-bar-inner">

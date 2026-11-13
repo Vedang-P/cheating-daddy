@@ -292,6 +292,74 @@ export class CheatingDaddyApp extends LitElement {
             height: 14px;
         }
 
+        .live-bar-end {
+            background: none;
+            border: 1px solid var(--border);
+            border-radius: var(--radius-sm);
+            color: var(--text-muted);
+            cursor: pointer;
+            font-size: var(--font-size-xs);
+            padding: 1px 8px;
+            transition:
+                color var(--transition),
+                border-color var(--transition);
+        }
+
+        .live-bar-end:hover {
+            color: var(--text-primary);
+        }
+
+        .live-bar-end.armed {
+            color: #ff6b6b;
+            border-color: #ff6b6b;
+        }
+
+        .live-bar-nav {
+            position: absolute;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            -webkit-app-region: no-drag;
+            z-index: 1;
+        }
+
+        .live-bar-nav-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: none;
+            border: none;
+            color: var(--text-secondary);
+            cursor: pointer;
+            padding: 2px 6px;
+            border-radius: var(--radius-sm);
+        }
+
+        .live-bar-nav-btn:hover:not(:disabled) {
+            color: var(--text-primary);
+            background: var(--bg-elevated);
+        }
+
+        .live-bar-nav-btn:disabled {
+            opacity: 0.25;
+            cursor: default;
+        }
+
+        .live-bar-nav-btn svg {
+            width: 16px;
+            height: 16px;
+        }
+
+        .live-bar-count {
+            font-size: var(--font-size-xs);
+            font-family: var(--font-mono);
+            color: var(--text-muted);
+            min-width: 44px;
+            text-align: center;
+        }
+
         .live-bar-center {
             position: absolute;
             left: 50%;
@@ -417,6 +485,10 @@ export class CheatingDaddyApp extends LitElement {
         this._whisperDownloading = false;
         this._liveInput = { stage: 'idle', heard: '', sent: '', backend: '', image: false, error: '', notice: '' };
         this._answerMetas = {}; // by response index: how long the answer took, which model, how many tokens
+        this._answerQuestions = {}; // by response index: { text, image } of the question that answer replies to
+        this._turnSlots = {}; // answer id -> response index
+        this._writingSlots = new Set(); // response indexes still being written
+        this._endArmed = false;
         this._localAiDownloadProgress = { active: false, label: '', percentage: null };
         this._localVersion = '';
 
@@ -472,8 +544,9 @@ export class CheatingDaddyApp extends LitElement {
 
         if (window.require) {
             const { ipcRenderer } = window.require('electron');
-            ipcRenderer.on('new-response', (_, response) => this.addNewResponse(response));
-            ipcRenderer.on('update-response', (_, response) => this.updateCurrentResponse(response));
+            ipcRenderer.on('new-response', (_, response) => this._onAnswerText(response, true));
+            ipcRenderer.on('update-response', (_, response) => this._onAnswerText(response, false));
+            ipcRenderer.on('answer-end', (_, end) => this._onAnswerEnd(end));
             ipcRenderer.on('update-status', (_, status) => this.setStatus(status));
             ipcRenderer.on('click-through-toggled', (_, isEnabled) => {
                 this._isClickThrough = isEnabled;
@@ -482,7 +555,9 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.on('live-input', (_, ev) => this._handleLiveInput(ev));
             ipcRenderer.on('answer-meta', (_, meta) => {
                 if (!meta || typeof meta !== 'object' || this.responses.length === 0) return;
-                this._answerMetas = { ...this._answerMetas, [this.responses.length - 1]: meta };
+                const slot = this._turnSlots[meta.turnId];
+                const index = slot === undefined ? this.responses.length - 1 : slot;
+                this._answerMetas = { ...this._answerMetas, [index]: meta };
             });
             ipcRenderer.on('whisper-downloading', (_, downloading) => {
                 this._whisperDownloading = downloading;
@@ -500,6 +575,7 @@ export class CheatingDaddyApp extends LitElement {
             const { ipcRenderer } = window.require('electron');
             ipcRenderer.removeAllListeners('new-response');
             ipcRenderer.removeAllListeners('update-response');
+            ipcRenderer.removeAllListeners('answer-end');
             ipcRenderer.removeAllListeners('update-status');
             ipcRenderer.removeAllListeners('click-through-toggled');
             ipcRenderer.removeAllListeners('reconnect-failed');
@@ -514,6 +590,7 @@ export class CheatingDaddyApp extends LitElement {
         if (!ev || typeof ev.stage !== 'string') return;
         const text = typeof ev.text === 'string' ? ev.text : '';
         const cur = this._liveInput;
+        if (ev.stage === 'done' && ev.turnId && cur.turnId && ev.turnId !== cur.turnId) return;
         const next = { ...cur, stage: ev.stage };
         if (ev.stage === 'hearing') {
             if (!text) Object.assign(next, { heard: '', sent: '', error: '', notice: '' });
@@ -525,7 +602,13 @@ export class CheatingDaddyApp extends LitElement {
             next.queued = false;
             // typed text and screenshots never pass through "heard"
             if (ev.image || cur.stage !== 'heard') next.heard = '';
-            Object.assign(next, { sent: text, backend: typeof ev.backend === 'string' ? ev.backend : '', image: !!ev.image, error: '' });
+            Object.assign(next, {
+                sent: text,
+                backend: typeof ev.backend === 'string' ? ev.backend : '',
+                image: !!ev.image,
+                error: '',
+                turnId: ev.turnId || null,
+            });
         } else if (ev.stage === 'notice') {
             next.notice = text;
         } else if (ev.stage === 'error') {
@@ -570,9 +653,58 @@ export class CheatingDaddyApp extends LitElement {
         }
     }
 
+    // Text of an answer. OpenCode / local answers come as { turnId, text, question, image } and always go to their own
+    // slot, so two answers written at the same time (a screenshot and a spoken question) never write over each other.
+    // Other providers send plain text for "the newest answer".
+    _onAnswerText(payload, isNew) {
+        if (!payload || typeof payload !== 'object') {
+            if (isNew) this.addNewResponse(payload);
+            else this.updateCurrentResponse(payload);
+            return;
+        }
+        const text = typeof payload.text === 'string' ? payload.text : '';
+        const slot = this._turnSlots[payload.turnId];
+        if (slot !== undefined) {
+            const responses = [...this.responses];
+            responses[slot] = text;
+            this.responses = responses;
+            this.requestUpdate();
+            return;
+        }
+        // a new answer: follow it only if the reader is on the newest answer and that one is finished
+        const current = this.currentResponseIndex;
+        const follow = current === -1 || (current === this.responses.length - 1 && !this._writingSlots.has(current));
+        this.responses = [...this.responses, text];
+        const index = this.responses.length - 1;
+        this._turnSlots = { ...this._turnSlots, [payload.turnId]: index };
+        this._writingSlots = new Set([...this._writingSlots, index]);
+        this._answerQuestions = {
+            ...this._answerQuestions,
+            [index]: { text: typeof payload.question === 'string' ? payload.question : '', image: !!payload.image },
+        };
+        if (follow) {
+            this.currentResponseIndex = index;
+            this.shouldAnimateResponse = false;
+        }
+        this._awaitingNewResponse = false;
+        this.requestUpdate();
+    }
+
+    _onAnswerEnd(end) {
+        const slot = this._turnSlots[end?.turnId];
+        if (slot === undefined || !this._writingSlots.has(slot)) return;
+        const writing = new Set(this._writingSlots);
+        writing.delete(slot);
+        this._writingSlots = writing;
+        this.requestUpdate();
+    }
+
     addNewResponse(response) {
         const wasOnLatest = this.currentResponseIndex === this.responses.length - 1;
         this.responses = [...this.responses, response];
+        // remember what this answer replies to, for going back through the conversation
+        const asked = this._liveInput || {};
+        this._answerQuestions = { ...this._answerQuestions, [this.responses.length - 1]: { text: asked.sent || '', image: !!asked.image } };
         if (wasOnLatest || this.currentResponseIndex === -1) {
             this.currentResponseIndex = this.responses.length - 1;
         }
@@ -587,6 +719,30 @@ export class CheatingDaddyApp extends LitElement {
             this.addNewResponse(response);
         }
         this.requestUpdate();
+    }
+
+    // Move between answers during the session; new answers keep arriving without pulling the reader away
+    _showAnswer(index) {
+        if (index < 0 || index >= this.responses.length) return;
+        this.currentResponseIndex = index;
+        this.shouldAnimateResponse = false;
+        this.requestUpdate();
+    }
+
+    // Ending the session takes two clicks, so a stray click cannot end an interview
+    _requestEnd() {
+        if (this._endArmed) {
+            clearTimeout(this._endTimer);
+            this._endArmed = false;
+            this.handleClose();
+            return;
+        }
+        this._endArmed = true;
+        this.requestUpdate();
+        this._endTimer = setTimeout(() => {
+            this._endArmed = false;
+            this.requestUpdate();
+        }, 3000);
     }
 
     // ── Navigation ──
@@ -697,6 +853,9 @@ export class CheatingDaddyApp extends LitElement {
         cheatingDaddy.startCapture(this.selectedScreenshotInterval, this.selectedImageQuality);
         this.responses = [];
         this._answerMetas = {};
+        this._answerQuestions = {};
+        this._turnSlots = {};
+        this._writingSlots = new Set();
         this.currentResponseIndex = -1;
         this.startTime = Date.now();
         this.sessionActive = true;
@@ -857,6 +1016,7 @@ export class CheatingDaddyApp extends LitElement {
                         .shouldAnimateResponse=${this.shouldAnimateResponse}
                         .liveInput=${this._liveInput}
                         .answerMetas=${this._answerMetas}
+                        .answerQuestions=${this._answerQuestions}
                         @response-index-changed=${this.handleResponseIndexChanged}
                         @response-animation-complete=${() => {
                             this.shouldAnimateResponse = false;
@@ -1000,20 +1160,49 @@ export class CheatingDaddyApp extends LitElement {
             exam: 'Exam',
         };
 
+        const total = this.responses.length;
+        const index = this.currentResponseIndex;
+        const arrow = d =>
+            html`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+                <path fill-rule="evenodd" d=${d} clip-rule="evenodd" />
+            </svg>`;
         return html`
             <div class="live-bar">
                 <div class="live-bar-left">
-                    <button class="live-bar-back" @click=${() => this.handleClose()} title="End session">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path
-                                fill-rule="evenodd"
-                                d="M12.79 5.23a.75.75 0 0 1-.02 1.06L8.832 10l3.938 3.71a.75.75 0 1 1-1.04 1.08l-4.5-4.25a.75.75 0 0 1 0-1.08l4.5-4.25a.75.75 0 0 1 1.06.02Z"
-                                clip-rule="evenodd"
-                            />
-                        </svg>
+                    <button
+                        class="live-bar-end ${this._endArmed ? 'armed' : ''}"
+                        id="endSession"
+                        @click=${() => this._requestEnd()}
+                        title="End the session (click twice)"
+                    >
+                        ${this._endArmed ? 'Click again to end' : 'End'}
                     </button>
                 </div>
-                <div class="live-bar-center">${profileLabels[this.selectedProfile] || 'Session'}</div>
+                ${
+                    total
+                        ? html`<div class="live-bar-nav">
+                              <button
+                                  class="live-bar-nav-btn"
+                                  id="prevAnswer"
+                                  ?disabled=${index <= 0}
+                                  @click=${() => this._showAnswer(index - 1)}
+                                  title="Previous answer (Ctrl+[)"
+                              >
+                                  ${arrow('M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z')}
+                              </button>
+                              <span class="live-bar-count" id="answerCount">${index + 1} / ${total}</span>
+                              <button
+                                  class="live-bar-nav-btn"
+                                  id="nextAnswer"
+                                  ?disabled=${index >= total - 1}
+                                  @click=${() => this._showAnswer(index + 1)}
+                                  title="Next answer (Ctrl+])"
+                              >
+                                  ${arrow('M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z')}
+                              </button>
+                          </div>`
+                        : html`<div class="live-bar-center">${profileLabels[this.selectedProfile] || 'Session'}</div>`
+                }
                 <div class="live-bar-right">
                     ${this.statusText ? html`<span class="live-bar-text">${this.statusText}</span>` : ''}
                     <span class="live-bar-text">${this.getElapsedTime()}</span>

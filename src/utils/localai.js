@@ -714,11 +714,21 @@ function requestInterim() {
     );
 }
 
-// ── Questions -> answers, one at a time ──
+// ── Questions -> answers ──
+// Spoken and typed questions are answered one at a time (a question heard during an answer is answered right after it).
+// A screenshot answer runs alongside: it never holds up what the interviewer says, and the interviewer never holds it up.
+
+function textTurns() {
+    return [...activeTurns].filter(turn => !turn.image);
+}
+
+async function waitForTextAnswers() {
+    for (let list = textTurns(); list.length; list = textTurns()) await Promise.allSettled(list.map(turn => turn.run));
+}
 
 function deliverQuestion(text) {
     pendingQuestion = pendingQuestion ? `${pendingQuestion} ${text}` : text;
-    if (questionLoop || activeTurns.size) {
+    if (questionLoop || textTurns().length) {
         // an answer is still being written: this question is answered right after it, not on top of it
         live('heard', pendingQuestion, { queued: true });
         sendToRenderer('update-status', 'Heard the next question - answering it after the current answer');
@@ -728,7 +738,7 @@ function deliverQuestion(text) {
     questionLoop = (async () => {
         try {
             while (pendingQuestion && gen === pipelineGen && isLocalActive) {
-                while (activeTurns.size) await Promise.allSettled([...activeTurns]);
+                await waitForTextAnswers();
                 if (gen !== pipelineGen || !isLocalActive || !pendingQuestion) break;
                 const question = pendingQuestion;
                 pendingQuestion = '';
@@ -745,11 +755,6 @@ function deliverQuestion(text) {
             if (gen === pipelineGen) questionLoop = null;
         }
     })();
-}
-
-// Typed questions and screenshots also wait for the answer being written, so two answers never share the screen
-async function waitForAnswers() {
-    while (activeTurns.size) await Promise.allSettled([...activeTurns]);
 }
 
 async function readStreamingResponse(response, onText) {
@@ -936,8 +941,9 @@ function trimHistory() {
 
 // ── Turns: one question (typed, spoken or a screenshot) and its answer ──
 
-let lastTurn = null; // the newest question, kept so it can be answered again: { userMessage, historyText, image, completed }
-const activeTurns = new Set(); // answers being generated right now
+let lastTurn = null; // the newest question, kept so it can be answered again
+const activeTurns = new Set(); // turns whose answer is being generated right now
+let turnCounter = 0;
 
 // What each re-answer hotkey asks for. The note is added to the system prompt for that one answer only.
 const REANSWER_MODES = {
@@ -964,21 +970,43 @@ async function runTurn(userMessage, historyText, opts = {}) {
     const backendLabel = BACKEND_LABELS[llmBackend];
     const gen = pipelineGen;
     const sessionEnded = () => gen !== pipelineGen || !isLocalActive;
-    live('sent', text, { backend: backendLabel, image: !!opts.image });
+    // Every answer has its own id: the window puts its text in its own slot, so answers written at the same time
+    // (a screenshot and a spoken question) never write over each other
+    const turnId = ++turnCounter;
+    live('sent', text, { backend: backendLabel, image: !!opts.image, turnId });
     if (opts.image) sendToRenderer('update-status', 'Analyzing image...');
     else if (opts.status) sendToRenderer('update-status', opts.status);
 
     const entry = { role: 'user', content: text };
     localConversationHistory.push(entry);
     trimHistory();
-    const turn = { userMessage, historyText: text, image: !!opts.image, spoken: !!opts.spoken, completed: false };
+    const turn = {
+        id: turnId,
+        userMessage,
+        historyText: text,
+        image: !!opts.image,
+        spoken: !!opts.spoken,
+        completed: false,
+        entry,
+        answerEntry: null,
+        meta: null,
+        controller: new AbortController(), // stops this answer only
+        run: null,
+    };
     lastTurn = turn;
 
     // Built right now, before any await, so a question asked while this one is still being answered cannot leak into it
     const system = [activeSystemPrompt() || 'You are a helpful assistant.', historyNote(), opts.spoken ? SPOKEN_NOTE : '', opts.note]
         .filter(Boolean)
         .join('\n\n');
-    const messages = [{ role: 'system', content: system }, ...localConversationHistory.slice(0, -1), userMessage];
+    // A question still being answered (a screenshot being worked on) is left out: the model would take it as an open
+    // request and answer that instead of this question
+    const unanswered = new Set([...activeTurns].filter(other => !other.completed).map(other => other.entry));
+    const messages = [
+        { role: 'system', content: system },
+        ...localConversationHistory.slice(0, -1).filter(message => !unanswered.has(message)),
+        userMessage,
+    ];
 
     const run = (async () => {
         try {
@@ -986,24 +1014,30 @@ async function runTurn(userMessage, historyText, opts = {}) {
             const fullText = await requestLlm(
                 messages,
                 partial => {
-                    sendToRenderer(isFirst ? 'new-response' : 'update-response', partial);
+                    if (sessionEnded() || turn.controller.signal.aborted) return;
+                    sendToRenderer(isFirst ? 'new-response' : 'update-response', { turnId, text: partial, question: text, image: turn.image });
                     isFirst = false;
                 },
-                { forceBackup: !!opts.forceBackup }
+                { forceBackup: !!opts.forceBackup, signal: turn.controller.signal, onMeta: meta => (turn.meta = meta) }
             );
 
             // The session was ended or restarted while this answer was being written: it belongs to no session now
             if (sessionEnded()) return { cancelled: true };
 
+            if (turn.controller.signal.aborted) throw Object.assign(new Error('Cancelled'), { cancelled: true });
             if (fullText.trim()) {
-                localConversationHistory.push({ role: 'assistant', content: fullText.trim() });
+                // right after its own question, even if another question was asked while this answer was written
+                turn.answerEntry = { role: 'assistant', content: fullText.trim() };
+                const at = localConversationHistory.lastIndexOf(entry);
+                if (at === -1) localConversationHistory.push(turn.answerEntry);
+                else localConversationHistory.splice(at + 1, 0, turn.answerEntry);
                 turn.completed = true;
                 saveConversationTurn(text, fullText);
-                sendAnswerMeta(opts.mode);
+                sendAnswerMeta(opts.mode, turn.meta || (llmBackend === 'opencode' ? opencodeClient?.lastMeta : null), turnId);
             }
             console.log('[LocalAI] Response completed');
-            sendToRenderer('update-status', 'Listening...');
-            live('done');
+            if (activeTurns.size <= 1) sendToRenderer('update-status', 'Listening...');
+            live('done', '', { turnId });
             maybeCompactHistory();
             return { text: fullText };
         } catch (error) {
@@ -1013,21 +1047,25 @@ async function runTurn(userMessage, historyText, opts = {}) {
                 return { cancelled: true };
             }
             const index = localConversationHistory.lastIndexOf(entry);
-            if (error.cancelled) {
+            if (error.cancelled || turn.controller.signal.aborted) {
                 // Replaced by a newer answer: leave no trace of the question that was cut off
                 if (index !== -1) localConversationHistory.splice(index, 1);
                 return { cancelled: true };
             }
             console.error('[LocalAI] Response error:', error);
-            live('error', backendLabel + ' error: ' + error.message);
+            live('error', backendLabel + ' error: ' + error.message, { turnId });
             sendToRenderer('update-status', backendLabel + ' error: ' + error.message);
             throw error;
+        } finally {
+            // the window stops treating this slot as "being written", however it ended
+            if (!sessionEnded()) sendToRenderer('answer-end', { turnId });
         }
     })();
-    activeTurns.add(run);
+    turn.run = run;
+    activeTurns.add(turn);
     run.then(
-        () => activeTurns.delete(run),
-        () => activeTurns.delete(run)
+        () => activeTurns.delete(turn),
+        () => activeTurns.delete(turn)
     );
     return run;
 }
@@ -1041,12 +1079,12 @@ async function sendToLlama(transcription, options = {}) {
     return result;
 }
 
-// How the latest answer was produced, for the small line under it: model, speed, tokens
-function sendAnswerMeta(mode) {
-    const meta = llmBackend === 'opencode' ? opencodeClient?.lastMeta : null;
+// How an answer was produced, for the small line under it: model, speed, tokens
+function sendAnswerMeta(mode, meta, turnId) {
     if (!meta) return;
     const usage = meta.usage || {};
     sendToRenderer('answer-meta', {
+        turnId,
         model: meta.model,
         backup: meta.backup,
         mode: mode || null,
@@ -1069,15 +1107,18 @@ async function reanswerLast(mode) {
     if (config.forceBackup && !opencodeClient.settings.fallbackModel)
         return { success: false, error: 'No backup model is set. Pick one in the OpenCode settings.' };
 
-    opencodeClient.cancel();
-    await Promise.allSettled([...activeTurns]);
-
+    // Only the answer being replaced is stopped; a screenshot answer being written at the same time carries on
     const turn = lastTurn;
-    if (turn.completed) {
-        // the earlier answer and its question are replaced by the new ones
-        const h = localConversationHistory;
-        if (h.at(-1)?.role === 'assistant') h.pop();
-        if (h.at(-1)?.role === 'user' && h.at(-1).content === turn.historyText) h.pop();
+    if (activeTurns.has(turn)) {
+        turn.controller.abort();
+        await Promise.allSettled([turn.run]);
+    }
+    // the earlier answer and its question are replaced by the new ones (a question whose answer failed would
+    // otherwise be in the conversation twice)
+    const h = localConversationHistory;
+    for (const item of [turn.answerEntry, turn.entry]) {
+        const at = item ? h.lastIndexOf(item) : -1;
+        if (at !== -1) h.splice(at, 1);
     }
     try {
         const result = await runTurn(turn.userMessage, turn.historyText, {
@@ -1558,7 +1599,7 @@ async function sendLocalText(text) {
     }
 
     try {
-        await waitForAnswers();
+        await waitForTextAnswers();
         await sendToLlama(text);
         return { success: true };
     } catch (error) {
@@ -1586,7 +1627,6 @@ async function sendLocalImage(base64Data, prompt) {
     };
 
     try {
-        await waitForAnswers();
         const result = await runTurn(userMessage, question, { image: true });
         return { success: true, text: result.text || '', model: llamaModel, cancelled: !!result.cancelled };
     } catch (error) {

@@ -215,10 +215,12 @@ class OpenCodeClient {
         return fitEffort([...this.modelInfo.values()], modelId, effort);
     }
 
-    // options: { forceBackup, quiet, effort }
+    // options: { forceBackup, quiet, effort, signal, onMeta }
     //   forceBackup – answer with the backup model only (the manual switch)
     //   quiet       – housekeeping call (summaries): no statistics, no effect on the main/backup state
     //   effort      – reasoning level to use for the main model instead of the configured one
+    //   signal      – AbortSignal that stops just this request (other answers being written carry on)
+    //   onMeta      – called with this request's statistics (lastMeta is shared by requests running side by side)
     async request(messages, onText, options = {}) {
         if (this.closed) throw new OpenCodeError('OpenCode session is closed', 'closed');
         const last = messages[messages.length - 1];
@@ -252,7 +254,7 @@ class OpenCodeClient {
         for (let i = 0; i < order.length; i++) {
             const entry = order[i];
             try {
-                const result = await this.runModel(entry, messages, track);
+                const result = await this.runModel(entry, messages, track, options.signal);
                 if (!options.quiet) {
                     const usedBackup = entry === backup;
                     if (usedBackup && !options.forceBackup && order[0] === primary) {
@@ -274,6 +276,7 @@ class OpenCodeClient {
                         totalMs: Date.now() - startedAt,
                         usage: result.usage || null,
                     };
+                    options.onMeta?.(this.lastMeta);
                 }
                 return result.text;
             } catch (error) {
@@ -287,7 +290,7 @@ class OpenCodeClient {
     }
 
     // Runs one model: at most two tries, the second only for a failure that can be temporary
-    async runModel(entry, messages, onText) {
+    async runModel(entry, messages, onText, signal) {
         const withIdentity = messages.map((m, i) =>
             i === 0 && m.role === 'system' && typeof m.content === 'string'
                 ? { ...m, content: `${m.content}\n\n${this.identityNote(entry.model)}` }
@@ -295,22 +298,22 @@ class OpenCodeClient {
         );
         let failure;
         for (let attempt = 0; attempt < 2; attempt++) {
-            const result = await this.sendWithReasoningFallback(entry.model, withIdentity, entry.effort, onText);
+            const result = await this.sendWithReasoningFallback(entry.model, withIdentity, entry.effort, onText, signal);
             if (result.error === undefined) return result;
             failure = new OpenCodeError(result.error, result.kind || 'other');
-            if (!RETRYABLE.has(failure.kind) || this.closed) break;
+            if (!RETRYABLE.has(failure.kind) || this.closed || signal?.aborted) break;
             if (attempt === 0) await sleep(result.retryAfterMs || RETRY_DELAY_MS);
         }
         throw failure;
     }
 
     // Tries the reasoning spellings in order (see reasoningAttempts); returns the result of the one the gateway accepts
-    async sendWithReasoningFallback(model, messages, effort, onText) {
+    async sendWithReasoningFallback(model, messages, effort, onText, signal) {
         const attempts = this.reasoningAttempts(effort);
         const memoKey = `${model}|${effort}`;
         let index = this.reasoningStart.get(memoKey) || 0;
         for (;;) {
-            const result = await this.send(model, messages, attempts[index], onText);
+            const result = await this.send(model, messages, attempts[index], onText, signal);
             if (result.reasoningRejected && index < attempts.length - 1) {
                 // The gateway refused this spelling for this model: try the next one and remember what works
                 index++;
@@ -324,9 +327,12 @@ class OpenCodeClient {
     }
 
     // Returns { text, usage } on success, { error, kind } on failure, or { reasoningRejected: true } for a 400 about reasoning fields
-    async send(model, messages, extra, onText) {
+    async send(model, messages, extra, onText, signal) {
+        if (signal?.aborted) return { error: 'Cancelled', kind: 'cancelled' };
         const controller = new AbortController();
         this.controllers.add(controller);
+        const stopThis = () => controller.abort(Object.assign(new Error('Cancelled'), { cancelled: true }));
+        signal?.addEventListener('abort', stopThis, { once: true });
         let timer;
         const touch = ms => {
             clearTimeout(timer);
@@ -428,6 +434,7 @@ class OpenCodeClient {
         } finally {
             clearTimeout(timer);
             this.controllers.delete(controller);
+            signal?.removeEventListener('abort', stopThis);
         }
     }
 
