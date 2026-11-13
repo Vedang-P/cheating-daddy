@@ -88,10 +88,10 @@ export class AssistantView extends LitElement {
             justify-content: space-between;
             gap: var(--space-sm);
             flex-wrap: wrap;
-            padding: 2px var(--space-md);
+            padding: 5px var(--space-md);
             border-top: 1px solid var(--border);
             background: var(--bg-app);
-            font-size: 10px;
+            font-size: 11px;
             font-family: var(--font-mono);
             color: var(--text-muted);
         }
@@ -105,9 +105,11 @@ export class AssistantView extends LitElement {
             border: 1px solid var(--border);
             color: var(--text-muted);
             border-radius: 100px;
-            padding: 1px 8px;
-            margin-left: 4px;
-            font-size: 10px;
+            padding: 5px 14px;
+            margin-left: 6px;
+            font-size: 12.5px;
+            font-weight: 500;
+            color: var(--text-secondary);
             font-family: var(--font-mono);
             cursor: pointer;
         }
@@ -664,6 +666,8 @@ export class AssistantView extends LitElement {
         answerMetas: { type: Object },
         answerQuestions: { type: Object },
         onEditQuestion: { type: Function },
+        onReanswer: { type: Function },
+        canReanswer: { type: Boolean },
         onEditLive: { type: Function },
         diagrams: { type: Object },
         onDrawDiagram: { type: Function },
@@ -807,25 +811,25 @@ export class AssistantView extends LitElement {
 
     // One small line about the answer on screen (model, speed, tokens) plus the answer-again buttons
     _renderAnswerBar() {
-        const meta = this.answerMetas?.[this.currentResponseIndex];
-        if (!meta) return '';
-        const tokens = meta.tokensOut != null ? `${meta.tokensOut} tokens${meta.tokensIn != null ? ` (${meta.tokensIn} in)` : ''}` : '';
-        const cost = typeof meta.cost === 'number' && meta.cost > 0 ? `$${meta.cost < 0.01 ? meta.cost.toFixed(5) : meta.cost.toFixed(3)}` : '';
-        const parts = [
-            meta.model,
-            meta.backup ? 'backup model' : '',
-            `first words ${this._fmtSeconds(meta.ttfbMs)}`,
-            `total ${this._fmtSeconds(meta.totalMs)}`,
-            tokens,
-            cost,
-        ].filter(Boolean);
-        const again = mode => window.require('electron').ipcRenderer.invoke('reanswer-last', mode);
-        // the buttons answer the newest question again, so they only make sense under the newest answer
-        const onLatest = this.currentResponseIndex === this.responses.length - 1;
+        const meta = this.answerMetas?.[this.currentResponseIndex] || null;
+        // shown under every answer that has a question (not under a diagram), also while it is still being written
+        if (!meta && !this.canReanswer) return '';
+        const parts = meta
+            ? [
+                  meta.model,
+                  meta.backup ? 'backup model' : '',
+                  `first words ${this._fmtSeconds(meta.ttfbMs)}`,
+                  `total ${this._fmtSeconds(meta.totalMs)}`,
+                  meta.tokensOut != null ? `${meta.tokensOut} tokens${meta.tokensIn != null ? ` (${meta.tokensIn} in)` : ''}` : '',
+                  typeof meta.cost === 'number' && meta.cost > 0 ? `$${meta.cost < 0.01 ? meta.cost.toFixed(5) : meta.cost.toFixed(3)}` : '',
+              ].filter(Boolean)
+            : [];
+        // the buttons answer the question of the answer on screen again, in its place
+        const again = mode => this.onReanswer?.(mode);
         return html`
             <div class="answer-bar">
-                <span class="answer-meta ${meta.backup ? 'backup' : ''}">${parts.join(' · ')}</span>
-                <span class="answer-actions" ?hidden=${!onLatest}>
+                <span class="answer-meta ${meta?.backup ? 'backup' : ''}">${parts.join(' · ')}</span>
+                <span class="answer-actions" ?hidden=${!this.canReanswer}>
                     <button title="Answer again (Ctrl+Alt+R)" @click=${() => again('regenerate')}>Regenerate</button>
                     <button title="More detail (Ctrl+Alt+L)" @click=${() => again('longer')}>Longer</button>
                     <button title="Shorter (Ctrl+Alt+S)" @click=${() => again('shorter')}>Shorter</button>

@@ -550,6 +550,8 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.on('new-response', (_, response) => this._onAnswerText(response, true));
             ipcRenderer.on('update-response', (_, response) => this._onAnswerText(response, false));
             ipcRenderer.on('answer-end', (_, end) => this._onAnswerEnd(end));
+            // Ctrl+Alt+R/L/S/B: answer the question on screen again
+            ipcRenderer.on('reanswer-hotkey', (_, mode) => this._reanswer(mode));
             ipcRenderer.on('diagram-progress', (_, progress) => {
                 const index = this._drawingDiagram;
                 if (index === -1 || this._diagrams[index]?.status !== 'drawing') return;
@@ -584,6 +586,7 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.removeAllListeners('new-response');
             ipcRenderer.removeAllListeners('update-response');
             ipcRenderer.removeAllListeners('answer-end');
+            ipcRenderer.removeAllListeners('reanswer-hotkey');
             ipcRenderer.removeAllListeners('diagram-progress');
             ipcRenderer.removeAllListeners('update-status');
             ipcRenderer.removeAllListeners('click-through-toggled');
@@ -773,6 +776,14 @@ export class CheatingDaddyApp extends LitElement {
         }
         if (result && result.success === false && !result.cancelled)
             this.setStatus('Could not send the correction: ' + (result.error || 'unknown error'));
+    }
+
+    // Regenerate / Longer / Shorter / Backup for the answer on screen (the newest one if that has no question)
+    async _reanswer(mode) {
+        if (!window.require || typeof mode !== 'string') return;
+        const turnId = this._slotTurns[this.currentResponseIndex] || null;
+        const result = await window.require('electron').ipcRenderer.invoke('reanswer-last', mode, turnId);
+        if (result && result.success === false && !result.cancelled && result.error) this.setStatus(result.error);
     }
 
     _onAnswerEnd(end) {
@@ -1112,6 +1123,8 @@ export class CheatingDaddyApp extends LitElement {
                         .answerQuestions=${this._answerQuestions}
                         .diagrams=${this._diagrams}
                         .onEditQuestion=${(index, text) => this._editQuestion(index, text)}
+                        .onReanswer=${mode => this._reanswer(mode)}
+                        .canReanswer=${!!this._slotTurns[this.currentResponseIndex]}
                         .onEditLive=${(kind, text) => this._editLive(kind, text)}
                         .onDrawDiagram=${focus => this._drawDiagram(focus)}
                         @response-index-changed=${this.handleResponseIndexChanged}

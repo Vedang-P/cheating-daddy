@@ -971,13 +971,15 @@ const REANSWER_MODES = {
     // answered exactly as with Response length = Detailed, whatever the setting is
     longer: {
         detail: 'detailed',
-        note: 'The candidate asked for the detailed version of your answer to this question. It must be clearly longer and deeper than your previous answer: explain the reasoning step by step, give concrete examples, and for technical or coding questions give the approach, full code, time and space complexity, edge cases and trade-offs. Structure it with headings or bullets.',
+        ask: 'Give the detailed version: a thorough, well-structured answer, whatever length the question above asks for.',
+        note: 'The candidate asked for the detailed version of your answer to this question. This overrides any length the question itself asks for (such as "in two sentences"). It must be clearly longer and deeper than your previous answer: explain the reasoning step by step, give concrete examples, and for technical or coding questions give the approach, full code, time and space complexity, edge cases and trade-offs. Structure it with headings or bullets.',
         status: 'Making it detailed...',
     },
     // answered exactly as with Response length = Brief
     shorter: {
         detail: 'brief',
-        note: 'The candidate asked for the short version of your answer to this question: one to three sentences with just the key point, ready to say aloud. No headings, no lists, no code unless the question is only about code.',
+        ask: 'Give the short version: one to three sentences, whatever length the question above asks for.',
+        note: 'The candidate asked for the short version of your answer to this question (this overrides any length the question itself asks for): one to three sentences with just the key point, ready to say aloud. No headings, no lists, no code unless the question is only about code.',
         status: 'Making it shorter...',
     },
     backup: { note: '', status: 'Asking the backup model...', forceBackup: true },
@@ -1132,18 +1134,20 @@ function sendAnswerMeta(mode, meta, turnId) {
     });
 }
 
-// Hotkeys / buttons: answer the last question again (fresh, longer, shorter, or with the backup model).
-// Whatever is being generated at that moment is stopped first and the new answer takes its place.
-async function reanswerLast(mode) {
+// Hotkeys / buttons: answer a question again (fresh, longer, shorter, or with the backup model): the one whose
+// answer is on screen (turnId), else the newest. Its answer is stopped if still being written, and the new answer
+// takes its place in the same slot.
+async function reanswerLast(mode, turnId = null) {
     const config = REANSWER_MODES[mode];
     if (!config) return { success: false, error: 'Unknown action' };
     if (!hasActiveLlm() || llmBackend !== 'opencode') return { success: false, error: 'This works with an OpenCode session.' };
-    if (!lastTurn) return { success: false, error: 'There is no question to answer again yet.' };
+    const target = turnId ? allTurns.get(Number(turnId)) : lastTurn;
+    if (!target) return { success: false, error: 'There is no question to answer again yet.' };
     if (config.forceBackup && !opencodeClient.settings.fallbackModel)
         return { success: false, error: 'No backup model is set. Pick one in the OpenCode settings.' };
 
     // Only the answer being replaced is stopped; a screenshot answer being written at the same time carries on
-    const turn = lastTurn;
+    const turn = target;
     if (activeTurns.has(turn)) {
         turn.controller.abort();
         await Promise.allSettled([turn.run]);
@@ -1164,6 +1168,9 @@ async function reanswerLast(mode) {
                 ...userMessage,
                 content: userMessage.content.map(part => (part.type === 'text' ? { type: 'text', text: imagePrompt } : part)),
             };
+        } else if (config.ask && typeof userMessage.content === 'string') {
+            // said right with the question, so a length in the question itself ("in two sentences") does not win
+            userMessage = { ...userMessage, content: `${userMessage.content}\n\n(${config.ask})` };
         }
         const result = await runTurn(userMessage, turn.historyText, {
             detail: config.detail,
@@ -1175,6 +1182,8 @@ async function reanswerLast(mode) {
             forceBackup: config.forceBackup,
             mode,
             alongside: true,
+            uttIds: turn.uttIds,
+            replaces: turn.id,
         });
         return { success: !result.cancelled, cancelled: !!result.cancelled };
     } catch (error) {
@@ -1608,6 +1617,7 @@ function closeLocalSession() {
     localConversationHistory = [];
     historySummary = '';
     lastTurn = null;
+    allTurns.clear();
     activeTurns.clear();
     whisperWindowLimited = false;
     currentSystemPrompt = null;

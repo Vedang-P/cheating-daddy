@@ -128,10 +128,10 @@ function getDefaultKeybinds() {
 // keybind name -> what to do with the last question
 const REANSWER_KEYBINDS = { regenerateAnswer: 'regenerate', longerAnswer: 'longer', shorterAnswer: 'shorter', backupModelAnswer: 'backup' };
 
+// The hotkeys act on the answer on screen: the window knows which one that is, so it is asked to do it
 async function reanswer(mode, sendToRenderer) {
     try {
-        const result = await require('./localai').reanswerLast(mode);
-        if (result && result.success === false && result.error) sendToRenderer('update-status', result.error);
+        sendToRenderer('reanswer-hotkey', mode);
     } catch (error) {
         console.error('Re-answer failed:', error);
     }
@@ -340,10 +340,11 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessi
 
 function setupWindowIpcHandlers(mainWindow, sendToRenderer, geminiSessionRef) {
     // Same actions as the shortcuts, for the buttons under an answer
-    ipcMain.handle('reanswer-last', async (event, mode) => {
+    ipcMain.handle('reanswer-last', async (event, mode, turnId) => {
         if (typeof mode !== 'string' || !Object.values(REANSWER_KEYBINDS).includes(mode)) return { success: false, error: 'Unknown action' };
+        if (turnId !== undefined && turnId !== null && !Number.isInteger(turnId)) return { success: false, error: 'Unknown answer' };
         try {
-            return await require('./localai').reanswerLast(mode);
+            return await require('./localai').reanswerLast(mode, turnId || null);
         } catch (error) {
             return { success: false, error: error.message };
         }
