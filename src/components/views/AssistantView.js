@@ -273,6 +273,84 @@ export class AssistantView extends LitElement {
             background: #444444;
         }
 
+        /* ── System design diagrams ── */
+
+        .diagram-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: none;
+            border: none;
+            padding: 0 6px 0 0;
+            margin-right: 4px;
+            color: var(--text-muted);
+            cursor: pointer;
+            border-right: 1px solid var(--border);
+            height: 18px;
+        }
+
+        .diagram-btn:hover:not(:disabled) {
+            color: var(--text-primary);
+        }
+
+        .diagram-btn:disabled {
+            cursor: default;
+        }
+
+        .diagram-btn.busy {
+            color: var(--accent);
+            animation: diagram-pulse 1.2s ease-in-out infinite;
+        }
+
+        @keyframes diagram-pulse {
+            50% {
+                opacity: 0.35;
+            }
+        }
+
+        .diagram-btn svg {
+            width: 15px;
+            height: 15px;
+        }
+
+        .diagram-wrap {
+            overflow: auto;
+            cursor: zoom-in;
+            border-radius: var(--radius-sm);
+        }
+
+        .diagram-wrap.full {
+            cursor: zoom-out;
+        }
+
+        .diagram-img {
+            display: block;
+            width: 100%;
+            height: auto;
+            background: #ffffff;
+            border-radius: var(--radius-sm);
+        }
+
+        .diagram-wrap.full .diagram-img {
+            width: 1600px;
+            max-width: none;
+        }
+
+        .diagram-status {
+            color: var(--text-secondary);
+            font-size: var(--font-size-sm);
+            line-height: 1.6;
+        }
+
+        .diagram-hint {
+            color: var(--text-muted);
+            font-size: var(--font-size-xs);
+        }
+
+        .diagram-error {
+            color: #ff6b6b;
+        }
+
         /* ── The question of an older answer, when going back through the conversation ── */
 
         .answer-question {
@@ -471,7 +549,32 @@ export class AssistantView extends LitElement {
         liveInput: { type: Object },
         answerMetas: { type: Object },
         answerQuestions: { type: Object },
+        diagrams: { type: Object },
+        onDrawDiagram: { type: Function },
     };
+
+    // ── System design diagrams (drawn by Claude, see diagram.js) ──
+
+    _drawDiagramClicked() {
+        const input = this.shadowRoot.querySelector('#textInput');
+        const focus = input ? input.value.trim() : '';
+        if (input) input.value = '';
+        this.onDrawDiagram?.(focus);
+    }
+
+    _diagramHtml(diagram) {
+        const escape = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+        if (diagram.status === 'drawing') {
+            const kb = diagram.chars ? ` · ${Math.max(1, Math.round(diagram.chars / 1024))} KB so far` : '';
+            return `<div class="diagram-status">Claude is drawing the system design diagram${kb}…<br><span class="diagram-hint">Usually 30–60 seconds. The answers keep working meanwhile.</span></div>`;
+        }
+        if (diagram.status === 'error') {
+            return `<div class="diagram-status diagram-error">Could not draw the diagram: ${escape(diagram.error)}</div>`;
+        }
+        // shown as an image: nothing inside the SVG can run, and it stays inside this (screen-share hidden) window
+        const src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(diagram.svg)));
+        return `<div class="diagram-wrap" id="diagramWrap" title="Click to switch between fit-to-width and full size"><img class="diagram-img" id="diagramImg" alt="System design diagram" src="${src}"></div>`;
+    }
 
     // Going back through the conversation: shows what was asked for the answer on screen, and a way back to the newest
     _renderQuestion() {
@@ -481,11 +584,15 @@ export class AssistantView extends LitElement {
         const q = this.answerQuestions?.[index];
         return html`
             <div class="answer-question" id="answerQuestion">
-                <span class="aq-label">Answer ${index + 1} of ${total}</span>
+                <span class="aq-label">${q?.diagram ? 'Diagram' : 'Answer'} ${index + 1} of ${total}</span>
                 <span class="aq-text">${q?.image ? '[screenshot] ' : ''}${q?.text || '(question not recorded)'}</span>
                 <button class="aq-latest" @click=${() => this._goToAnswer(total - 1)} title="Back to the newest answer">Latest ›</button>
             </div>
         `;
+    }
+
+    _isDrawingDiagram() {
+        return Object.values(this.diagrams || {}).some(d => d.status === 'drawing');
     }
 
     _goToAnswer(index) {
@@ -887,6 +994,11 @@ export class AssistantView extends LitElement {
         this.shadowRoot.querySelector('#responseContainer')?.addEventListener('scroll', e => {
             if (e.target.scrollTop !== this._ourScrollTop) this._wantedScrollTop = e.target.scrollTop;
         });
+        // click a diagram: switch between fit-to-width and full size (scrollable)
+        this.shadowRoot.querySelector('#responseContainer')?.addEventListener('click', e => {
+            const wrap = e.target.closest?.('#diagramWrap');
+            if (wrap) wrap.classList.toggle('full');
+        });
         this.updateResponseContent();
     }
 
@@ -898,7 +1010,7 @@ export class AssistantView extends LitElement {
             this._shownAnswer = shown;
             this._wantedScrollTop = 0;
         }
-        if (changedProperties.has('responses') || changedProperties.has('currentResponseIndex')) {
+        if (changedProperties.has('responses') || changedProperties.has('currentResponseIndex') || changedProperties.has('diagrams')) {
             this.updateResponseContent();
         }
 
@@ -927,8 +1039,12 @@ export class AssistantView extends LitElement {
     updateResponseContent() {
         const container = this.shadowRoot.querySelector('#responseContainer');
         if (container) {
+            const diagram = this.diagrams?.[this.currentResponseIndex];
             const currentResponse = this.getCurrentResponse();
-            const renderedResponse = this.renderMarkdown(currentResponse);
+            const renderedResponse = diagram ? this._diagramHtml(diagram) : this.renderMarkdown(currentResponse);
+            // A diagram on screen is not redrawn while other answers stream in (no flicker, zoom is kept)
+            if (diagram && container.dataset.shown === `${this.currentResponseIndex}:${diagram.status}:${diagram.chars || 0}`) return;
+            container.dataset.shown = diagram ? `${this.currentResponseIndex}:${diagram.status}:${diagram.chars || 0}` : '';
 
             // The whole answer is re-rendered on every streamed chunk. Put the reader back exactly where they were:
             // if the new text is momentarily shorter the browser clamps the position, so remember where the reader
@@ -955,6 +1071,28 @@ export class AssistantView extends LitElement {
 
             <div class="input-bar">
                 <div class="input-bar-inner">
+                    <button
+                        class="diagram-btn ${this._isDrawingDiagram() ? 'busy' : ''}"
+                        id="diagramBtn"
+                        ?disabled=${this._isDrawingDiagram()}
+                        @click=${this._drawDiagramClicked}
+                        title='Draw a system design diagram of this conversation (Claude). Type a focus first if you like, e.g. "the write path".'
+                    >
+                        <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        >
+                            <rect x="3" y="3" width="7" height="5" rx="1.2" />
+                            <rect x="14" y="3" width="7" height="5" rx="1.2" />
+                            <rect x="8.5" y="16" width="7" height="5" rx="1.2" />
+                            <path d="M6.5 8v3.5h11V8M12 11.5V16" />
+                        </svg>
+                    </button>
                     <input type="text" id="textInput" placeholder="Type a message..." @keydown=${this.handleTextKeydown} />
                 </div>
                 <button class="analyze-btn ${this.isAnalyzing ? 'analyzing' : ''}" @click=${this.handleScreenAnswer}>

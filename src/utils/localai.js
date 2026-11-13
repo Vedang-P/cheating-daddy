@@ -1634,7 +1634,18 @@ async function sendLocalImage(base64Data, prompt) {
     }
 }
 
+// Read-only copy of the conversation for the diagram feature (diagram.js); it never changes anything here
+function getConversationForDiagram() {
+    return {
+        summary: historySummary,
+        messages: localConversationHistory
+            .filter(m => typeof m.content === 'string' && m.content.trim())
+            .map(m => ({ role: m.role, content: m.content })),
+    };
+}
+
 module.exports = {
+    getConversationForDiagram,
     initializeLocalSession,
     cancelLocalInitialization,
     processLocalAudio,

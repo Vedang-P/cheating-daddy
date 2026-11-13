@@ -29,6 +29,7 @@ app.whenReady().then(async () => {
     setupGeminiIpcHandlers(geminiSessionRef);
     require('./utils/claudeai').setupClaudeIpcHandlers();
     require('./utils/opencodeai').setupOpencodeIpcHandlers();
+    require('./utils/diagram').setupDiagramIpcHandlers();
     setupStorageIpcHandlers();
     setupGeneralIpcHandlers();
 });
@@ -43,6 +44,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
     stopMacOSAudioCapture();
     require('./utils/localai').closeLocalSession();
+    require('./utils/diagram').closeDiagrams();
 });
 
 app.on('activate', () => {

@@ -488,6 +488,8 @@ export class CheatingDaddyApp extends LitElement {
         this._answerQuestions = {}; // by response index: { text, image } of the question that answer replies to
         this._turnSlots = {}; // answer id -> response index
         this._writingSlots = new Set(); // response indexes still being written
+        this._diagrams = {}; // by response index: { status: 'drawing' | 'done' | 'error', svg, error, chars }
+        this._drawingDiagram = -1; // the slot of the diagram being drawn, or -1
         this._endArmed = false;
         this._localAiDownloadProgress = { active: false, label: '', percentage: null };
         this._localVersion = '';
@@ -547,6 +549,11 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.on('new-response', (_, response) => this._onAnswerText(response, true));
             ipcRenderer.on('update-response', (_, response) => this._onAnswerText(response, false));
             ipcRenderer.on('answer-end', (_, end) => this._onAnswerEnd(end));
+            ipcRenderer.on('diagram-progress', (_, progress) => {
+                const index = this._drawingDiagram;
+                if (index === -1 || this._diagrams[index]?.status !== 'drawing') return;
+                this._diagrams = { ...this._diagrams, [index]: { ...this._diagrams[index], chars: Number(progress?.chars) || 0 } };
+            });
             ipcRenderer.on('update-status', (_, status) => this.setStatus(status));
             ipcRenderer.on('click-through-toggled', (_, isEnabled) => {
                 this._isClickThrough = isEnabled;
@@ -576,6 +583,7 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.removeAllListeners('new-response');
             ipcRenderer.removeAllListeners('update-response');
             ipcRenderer.removeAllListeners('answer-end');
+            ipcRenderer.removeAllListeners('diagram-progress');
             ipcRenderer.removeAllListeners('update-status');
             ipcRenderer.removeAllListeners('click-through-toggled');
             ipcRenderer.removeAllListeners('reconnect-failed');
@@ -673,7 +681,8 @@ export class CheatingDaddyApp extends LitElement {
         }
         // a new answer: follow it only if the reader is on the newest answer and that one is finished
         const current = this.currentResponseIndex;
-        const follow = current === -1 || (current === this.responses.length - 1 && !this._writingSlots.has(current));
+        const stillComing = this._writingSlots.has(current) || this._diagrams[current]?.status === 'drawing';
+        const follow = current === -1 || (current === this.responses.length - 1 && !stillComing);
         this.responses = [...this.responses, text];
         const index = this.responses.length - 1;
         this._turnSlots = { ...this._turnSlots, [payload.turnId]: index };
@@ -687,6 +696,37 @@ export class CheatingDaddyApp extends LitElement {
             this.shouldAnimateResponse = false;
         }
         this._awaitingNewResponse = false;
+        this.requestUpdate();
+    }
+
+    // A system design diagram drawn by Claude from the conversation, in its own slot among the answers.
+    // focus: optional text from the input box ("focus on the write path")
+    async _drawDiagram(focus = '') {
+        if (this._drawingDiagram !== -1 || !window.require) return;
+        this.responses = [...this.responses, ''];
+        const index = this.responses.length - 1;
+        this._drawingDiagram = index;
+        this._answerQuestions = { ...this._answerQuestions, [index]: { text: focus ? `Diagram: ${focus}` : 'System design diagram', diagram: true } };
+        this._diagrams = { ...this._diagrams, [index]: { status: 'drawing', chars: 0 } };
+        // the user asked for it: show it straight away
+        this.currentResponseIndex = index;
+        this.shouldAnimateResponse = false;
+        this.requestUpdate();
+        let result;
+        try {
+            result = await window.require('electron').ipcRenderer.invoke('draw-diagram', focus);
+        } catch (error) {
+            result = { success: false, error: error.message };
+        }
+        // the session may have been ended (and a new one started) meanwhile
+        if (this._drawingDiagram !== index || this._diagrams[index]?.status !== 'drawing') return;
+        this._drawingDiagram = -1;
+        this._diagrams = {
+            ...this._diagrams,
+            [index]: result?.success
+                ? { status: 'done', svg: result.svg }
+                : { status: 'error', error: result?.error || 'The diagram could not be drawn.' },
+        };
         this.requestUpdate();
     }
 
@@ -819,6 +859,11 @@ export class CheatingDaddyApp extends LitElement {
                 }
                 return;
             }
+            // get Claude ready for diagrams in the background (no prompt is sent; nothing happens if it is not signed in)
+            window
+                .require?.('electron')
+                .ipcRenderer.invoke('diagram-warm')
+                .catch(() => {});
         } else if (providerMode === 'claude') {
             const success = await cheatingDaddy.initializeClaude(this.selectedProfile);
             if (!success) {
@@ -856,6 +901,8 @@ export class CheatingDaddyApp extends LitElement {
         this._answerQuestions = {};
         this._turnSlots = {};
         this._writingSlots = new Set();
+        this._diagrams = {};
+        this._drawingDiagram = -1;
         this.currentResponseIndex = -1;
         this.startTime = Date.now();
         this.sessionActive = true;
@@ -1017,6 +1064,8 @@ export class CheatingDaddyApp extends LitElement {
                         .liveInput=${this._liveInput}
                         .answerMetas=${this._answerMetas}
                         .answerQuestions=${this._answerQuestions}
+                        .diagrams=${this._diagrams}
+                        .onDrawDiagram=${focus => this._drawDiagram(focus)}
                         @response-index-changed=${this.handleResponseIndexChanged}
                         @response-animation-complete=${() => {
                             this.shouldAnimateResponse = false;
