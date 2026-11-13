@@ -79,6 +79,7 @@ async function listModels(apiKey, plan = DEFAULT_PLAN) {
 
 // Removes <think>…</think> blocks some models put in the answer text (including one still being written)
 function stripThinking(text) {
+    if (!text.includes('<think>')) return text;
     return text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*$/, '');
 }
 
@@ -125,16 +126,17 @@ class OpenCodeClient {
         // One stable ID for the whole run lets the gateway route the conversation consistently and reuse its prompt cache
         this.sessionId = `ses_${crypto.randomBytes(32).toString('hex')}`;
         this.controllers = new Set();
-        // Set when the gateway turns out not to accept the reasoning fields we send for a model
-        this.skipReasoningFor = new Set();
+        // For each model + reasoning choice, which way of spelling it the gateway accepted last (see reasoningAttempts)
+        this.reasoningStart = new Map();
         this.closed = false;
     }
 
-    // Reasoning fields for one request. 'default' sends nothing; 'off' disables thinking; anything else is an effort level.
-    reasoningFields(effort) {
-        if (!effort || effort === 'default') return {};
-        if (effort === 'off') return { thinking: { type: 'disabled' } };
-        return { reasoning_effort: effort };
+    // The ways to ask for a reasoning level, best first; the last one sends nothing. 'default' sends nothing at all,
+    // 'off' disables thinking, anything else is an effort level. The gateway can reject a spelling for a given model.
+    reasoningAttempts(effort) {
+        if (!effort || effort === 'default') return [{}];
+        if (effort === 'off') return [{ thinking: { type: 'disabled' } }, { reasoning_effort: 'none' }, {}];
+        return [{ reasoning_effort: effort }, {}];
     }
 
     async request(messages, onText) {
@@ -144,15 +146,21 @@ class OpenCodeClient {
         const model = hasImage ? this.settings.imageModel : this.settings.model;
         const effort = hasImage ? this.settings.imageEffort : this.settings.effort;
 
-        let result = await this.send(model, messages, this.skipReasoningFor.has(model) ? {} : this.reasoningFields(effort), onText);
-        if (result.reasoningRejected) {
-            // The gateway refused the reasoning field for this model: remember, and answer without it
-            this.skipReasoningFor.add(model);
-            console.warn(`[OpenCode] ${model} rejected the reasoning setting; continuing without it`);
-            result = await this.send(model, messages, {}, onText);
+        const attempts = this.reasoningAttempts(effort);
+        const memoKey = `${model}|${effort}`;
+        let index = this.reasoningStart.get(memoKey) || 0;
+        for (;;) {
+            const result = await this.send(model, messages, attempts[index], onText);
+            if (result.reasoningRejected && index < attempts.length - 1) {
+                // The gateway refused this spelling for this model: try the next one and remember what works
+                index++;
+                this.reasoningStart.set(memoKey, index);
+                console.warn(`[OpenCode] ${model} rejected the reasoning setting for "${effort}"; trying another form`);
+                continue;
+            }
+            if (result.error || result.reasoningRejected) throw new Error(result.error || 'OpenCode rejected the request.');
+            return result.text;
         }
-        if (result.error) throw new Error(result.error);
-        return result.text;
     }
 
     // Returns { text } on success, { error } on failure, or { reasoningRejected: true } for a 400 about reasoning fields
@@ -195,6 +203,8 @@ class OpenCodeClient {
             let pending = '';
             let text = '';
             let sawReasoning = false;
+            let finishReason = null;
+            let sawDone = false;
             for await (const chunk of response.body) {
                 touch();
                 pending += decoder.decode(chunk, { stream: true });
@@ -203,6 +213,7 @@ class OpenCodeClient {
                 for (const line of lines) {
                     if (!line.startsWith('data:')) continue;
                     const data = line.slice(5).trim();
+                    if (data === '[DONE]') sawDone = true;
                     if (!data || data === '[DONE]') continue;
                     let event;
                     try {
@@ -211,6 +222,7 @@ class OpenCodeClient {
                         continue;
                     }
                     if (event.error) return { error: describeError(Number(event.error.code) || 500, JSON.stringify({ error: event.error })) };
+                    finishReason = event.choices?.[0]?.finish_reason || finishReason;
                     const delta = event.choices?.[0]?.delta;
                     if (delta?.reasoning_content) sawReasoning = true;
                     if (delta?.content) {
@@ -228,6 +240,11 @@ class OpenCodeClient {
                         ? 'The model used its whole output budget thinking and gave no answer. Lower the reasoning level in the OpenCode settings.'
                         : 'The model returned an empty answer.',
                 };
+            }
+            // A stream that just stops (no finish reason and no [DONE]) is a dropped connection, not a finished answer
+            if (!finishReason && !sawDone) return { error: 'The connection to OpenCode ended before the answer was finished. Try again.' };
+            if (finishReason === 'length') {
+                return { text: `${answer}\n\n(Answer cut off at the output limit. Lower the reasoning level or ask for a shorter answer.)` };
             }
             return { text: answer };
         } catch (error) {
@@ -255,7 +272,24 @@ class OpenCodeClient {
 async function createClient({ apiKey, settings }) {
     const checked = await listModels(apiKey, settings.plan);
     if (checked.keyValid === false) throw new Error('OpenCode rejected the API key. Check it in the OpenCode settings.');
-    return new OpenCodeClient({ apiKey, settings });
+    // Drop a reasoning level the chosen model does not offer (the saved default "low" may not exist for every model)
+    const fitted =
+        checked.keyValid === true
+            ? {
+                  ...settings,
+                  effort: fitEffort(checked.models, settings.model, settings.effort),
+                  imageEffort: fitEffort(checked.models, settings.imageModel, settings.imageEffort),
+              }
+            : settings;
+    return new OpenCodeClient({ apiKey, settings: fitted });
+}
+
+function fitEffort(models, modelId, effort) {
+    const model = models.find(m => m.id === modelId);
+    if (!model || effort === 'default') return effort;
+    const canReason = model.reasoning.toggle || model.reasoning.efforts.length > 0;
+    if (effort === 'off') return canReason ? 'off' : 'default';
+    return model.reasoning.efforts.includes(effort) ? effort : 'default';
 }
 
 function setupOpencodeIpcHandlers() {

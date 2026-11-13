@@ -295,13 +295,19 @@ async function requestClaude(messages, onText) {
         return claudeChat.ask(blocks, summary.trim(), onText);
     }
 
-    // Otherwise screenshots get their own session. It starts with the conversation so far, and the main
-    // session is told about the answer so follow-up questions make sense.
+    // Otherwise screenshots get their own session. It starts with the conversation so far. The main session gets the
+    // real screenshot and the answer with its next message (Claude does not trust a mere description of an image),
+    // so follow-up questions about it work.
     const imageChat = await getClaudeImageChat();
     const answer = await imageChat.ask(blocks, summary.trim(), onText);
-    claudeChat.addNote(
-        `The user shared a screenshot (${summary.replace('[screenshot]', '').trim() || 'no question'}). You (via another session) answered:\n${answer}`
-    );
+    const question = summary.replace('[screenshot]', '').trim();
+    claudeChat.addNote([
+        {
+            type: 'text',
+            text: `For context, earlier I shared the screenshot below${question ? ` with the message "${question}"` : ''} and you answered "${answer}".`,
+        },
+        ...blocks.filter(block => block.type === 'image'),
+    ]);
     claudeChat.history.push({ role: 'user', text: summary.trim() }, { role: 'assistant', text: answer });
     if (claudeChat.history.length > 40) claudeChat.history = claudeChat.history.slice(-40);
     return answer;
@@ -556,6 +562,18 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         currentSystemPrompt = getSystemPrompt(profile, customPrompt, false);
         llamaModel = model;
 
+        if (backend === 'opencode') {
+            // Check the key first: on a first run the Whisper download below takes minutes, and a wrong key
+            // should be reported right away, not after the wait.
+            sendToRenderer('update-status', 'Connecting to OpenCode...');
+            const client = await require('./opencodeai').createClient(options.opencode);
+            if (initializationController?.signal.aborted) {
+                client.close();
+                throw Object.assign(new Error('Initialization cancelled'), { name: 'AbortError' });
+            }
+            opencodeClient = client;
+        }
+
         const nativeFiles = await prepareNativeFiles(model, whisperModel, initializationController.signal, usesLlama);
         validatePreparedNativeFiles(nativeFiles, usesLlama);
 
@@ -567,16 +585,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
             sendToRenderer('update-status', 'Loading local language model...');
             sendDownloadProgress('Loading language model');
             await startLlamaServer(nativeFiles.llamaBinaryPath, nativeFiles.llamaModelPath, nativeFiles.projectorPath);
-        } else if (backend === 'opencode') {
-            sendToRenderer('update-status', 'Connecting to OpenCode...');
-            sendDownloadProgress('Connecting to OpenCode');
-            const client = await require('./opencodeai').createClient(options.opencode);
-            if (initializationController?.signal.aborted) {
-                client.close();
-                throw Object.assign(new Error('Initialization cancelled'), { name: 'AbortError' });
-            }
-            opencodeClient = client;
-        } else {
+        } else if (backend === 'claude') {
             sendToRenderer('update-status', 'Connecting to Claude...');
             sendDownloadProgress('Connecting to Claude');
             claudeSettings = options.claude;

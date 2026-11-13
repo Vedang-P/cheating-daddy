@@ -1012,9 +1012,10 @@ export class MainView extends LitElement {
         this._opencodeModels = [];
         await this._loadOpencodeModels();
         // Keep the chosen models usable on the new plan
-        const ids = this._opencodeModels.map(m => m.id);
-        for (const key of ['opencodeModel', 'opencodeImageModel']) {
-            if (ids.length && !ids.includes(this._opencodePrefs[key])) await this._saveOpencodeModelPref(key, ids[0]);
+        // (screenshots need a model that can read images)
+        const usable = { opencodeModel: this._opencodeModels, opencodeImageModel: this._opencodeModels.filter(m => m.images) };
+        for (const [key, models] of Object.entries(usable)) {
+            if (models.length && !models.some(m => m.id === this._opencodePrefs[key])) await this._saveOpencodeModelPref(key, models[0].id);
         }
     }
 
@@ -1319,8 +1320,11 @@ export class MainView extends LitElement {
     }
 
     triggerApiKeyError() {
-        this._keyError = this._mode === 'byok' || this._mode === 'opencode';
+        // OpenCode: the start can fail for reasons other than the key (network, no credit), so only flag the key box
+        // when it is empty; a rejected key is found by re-checking it, which flags the box through the key status.
+        this._keyError = this._mode === 'byok' || (this._mode === 'opencode' && !this._opencodeKey);
         if (this._mode === 'claude') this._refreshClaudeStatus();
+        if (this._mode === 'opencode' && this._opencodeKey) this._loadOpencodeModels();
         this.requestUpdate();
         setTimeout(() => {
             this._tokenError = false;

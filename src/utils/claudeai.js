@@ -329,10 +329,12 @@ class ClaudeChat {
         }
     }
 
-    // Text shown to Claude with the next question, e.g. answers given by the separate screenshot session
-    addNote(text) {
-        this.notes.push(text);
-        if (this.notes.length > 10) this.notes.shift();
+    // Context sent with the next question: a string, or content blocks (text and real images). Used for what a
+    // separate session did, such as a screenshot it answered. The images matter: Claude only trusts what it can see.
+    // The few most recent are kept, since screenshots are large.
+    addNote(note) {
+        this.notes.push(typeof note === 'string' ? [{ type: 'text', text: note }] : note);
+        if (this.notes.length > 3) this.notes.shift();
     }
 
     // content: array of Anthropic content blocks ({type:'text'} / {type:'image'}); summary: text stored for replay
@@ -349,7 +351,7 @@ class ClaudeChat {
                 }
             }
             if (this.notes.length) {
-                blocks = [{ type: 'text', text: `Context from elsewhere in this session:\n\n${this.notes.join('\n\n')}` }, ...blocks];
+                blocks = [...this.notes.flat(), ...blocks];
                 this.notes = [];
             }
             const text = await new Promise((resolve, reject) => {
