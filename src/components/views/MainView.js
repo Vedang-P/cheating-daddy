@@ -989,7 +989,9 @@ export class MainView extends LitElement {
             if (requestKey !== this._opencodeKey || requestPlan !== this._opencodePrefs.opencodePlan) return;
             this._opencodeModels = result.models || [];
             this._opencodeInfo = { keyValid: result.keyValid, error: result.error || '' };
+            if (requestPlan === 'free') await this._selectAvailableOpencodeModels(requestPlan);
         } catch (e) {
+            if (requestKey !== this._opencodeKey || requestPlan !== this._opencodePrefs.opencodePlan) return;
             this._opencodeInfo = { keyValid: null, error: e.message };
         }
     }
@@ -1017,16 +1019,22 @@ export class MainView extends LitElement {
         await this._saveOpencodePref('opencodePlan', val);
         this._opencodeModels = [];
         await this._loadOpencodeModels();
+        if (val !== 'free') await this._selectAvailableOpencodeModels(val);
+    }
+
+    async _selectAvailableOpencodeModels(plan) {
         // Keep the chosen models usable on the new plan
         // (screenshots need a model that can read images)
         const usable = { opencodeModel: this._opencodeModels, opencodeImageModel: this._opencodeModels.filter(m => m.images) };
         for (const [key, models] of Object.entries(usable)) {
+            if (this._opencodePrefs.opencodePlan !== plan) return;
             if (models.length && !models.some(m => m.id === this._opencodePrefs[key])) await this._saveOpencodeModelPref(key, models[0].id);
         }
     }
 
     // Reasoning choices for the model picked under modelKey: model default, off, and the levels it lists
     _opencodeReasoningOptions(modelKey) {
+        if (this._opencodePrefs.opencodePlan === 'free') return [];
         const model = this._opencodeModels.find(m => m.id === this._opencodePrefs[modelKey]);
         if (!model) return [];
         const options = [{ value: 'default', label: 'Model default' }];
@@ -1048,15 +1056,22 @@ export class MainView extends LitElement {
     _renderOpencodeModelPicker(title, hint, modelKey, effortKey, imagesOnly) {
         const current = this._opencodePrefs[modelKey];
         let list = imagesOnly ? this._opencodeModels.filter(m => m.images) : this._opencodeModels;
-        // Always show the saved choice, even before the list has loaded or if it is not on this plan
-        if (!list.some(m => m.id === current)) list = [{ id: current, name: current, description: '', price: null }, ...list];
+        const free = this._opencodePrefs.opencodePlan === 'free';
+        // API plans keep their saved model visible even when the catalog is unreachable.
+        if (!free && !list.some(m => m.id === current)) list = [{ id: current, name: current, description: '', price: null }, ...list];
         const chosen = list.find(m => m.id === current);
         const reasoning = this._opencodeReasoningOptions(modelKey);
-        const price = chosen?.price?.input != null ? `$${chosen.price.input} in / $${chosen.price.output} out per 1M tokens` : '';
+        const price =
+            chosen?.price?.input === 0 && chosen.price.output === 0
+                ? 'Free'
+                : chosen?.price?.input != null
+                  ? `$${chosen.price.input} in / $${chosen.price.output} out per 1M tokens`
+                  : '';
         return html`
             <div class="form-group">
                 <label class="form-label">${title} model</label>
-                <select .value=${current} @change=${e => this._saveOpencodeModelPref(modelKey, e.target.value)}>
+                <select .value=${current} ?disabled=${!list.length} @change=${e => this._saveOpencodeModelPref(modelKey, e.target.value)}>
+                    ${list.length ? '' : html`<option>No models available</option>`}
                     ${list.map(m => html`<option value=${m.id} ?selected=${current === m.id}>${m.name}</option>`)}
                 </select>
                 <div class="form-hint">${[chosen?.description, price].filter(Boolean).join(' · ')}</div>
@@ -1346,7 +1361,8 @@ export class MainView extends LitElement {
                 return;
             }
         } else if (this._mode === 'opencode') {
-            if (!this._opencodeKey) {
+            if (this._isOpencodeFreeModelMissing()) return;
+            if (this._opencodePrefs.opencodePlan !== 'free' && !this._opencodeKey) {
                 this._keyError = true;
                 this.requestUpdate();
                 return;
@@ -1367,7 +1383,7 @@ export class MainView extends LitElement {
     triggerApiKeyError() {
         // OpenCode: the start can fail for reasons other than the key (network, no credit), so only flag the key box
         // when it is empty; a rejected key is found by re-checking it, which flags the box through the key status.
-        this._keyError = this._mode === 'byok' || (this._mode === 'opencode' && !this._opencodeKey);
+        this._keyError = this._mode === 'byok' || (this._mode === 'opencode' && this._opencodePrefs.opencodePlan !== 'free' && !this._opencodeKey);
         if (this._mode === 'claude') this._refreshClaudeStatus();
         if (this._mode === 'opencode' && this._opencodeKey) this._loadOpencodeModels();
         this.requestUpdate();
@@ -1380,11 +1396,17 @@ export class MainView extends LitElement {
 
     // ── Render helpers ──
 
+    _isOpencodeFreeModelMissing() {
+        return this._mode === 'opencode' && this._opencodePrefs.opencodePlan === 'free'
+            && !this._opencodeModels.some(model => model.id === this._opencodePrefs.opencodeModel);
+    }
+
     _renderStartButton() {
         const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
         const isDownloading = (this._mode === 'local' || this._mode === 'claude' || this._mode === 'opencode') && this.downloadProgress.active;
         const percentage = this.downloadProgress.percentage;
         const hasPercentage = Number.isFinite(percentage);
+        const disabled = this.isInitializing || isDownloading || this._isOpencodeFreeModelMissing();
 
         const cmdIcon = html`<svg
             xmlns="http://www.w3.org/2000/svg"
@@ -1431,8 +1453,8 @@ export class MainView extends LitElement {
 
         return html`
             <button
-                class="start-button ${this.isInitializing || isDownloading ? 'disabled' : ''}"
-                ?disabled=${this.isInitializing || isDownloading}
+                class="start-button ${disabled ? 'disabled' : ''}"
+                ?disabled=${disabled}
                 @click=${() => this._handleStart()}
             >
                 <canvas class="btn-aurora"></canvas>
@@ -1785,6 +1807,8 @@ export class MainView extends LitElement {
 
     _renderOpencodeMode() {
         const info = this._opencodeInfo;
+        const plan = this._opencodePrefs.opencodePlan;
+        const free = plan === 'free';
         let keyHint = 'Create a personal API key in the OpenCode Console.';
         if (this._opencodeKey && info.keyValid === true) keyHint = `Key accepted. ${this._opencodeModels.length} model(s) available on this plan.`;
         if (info.keyValid === false) keyHint = info.error;
@@ -1796,7 +1820,7 @@ export class MainView extends LitElement {
                     <span class="config-summary-text">
                         <span class="config-summary-title">OpenCode account</span>
                         <span class="config-summary-description"
-                            >${this._opencodePrefs.opencodePlan === 'go' ? 'Go subscription' : 'Pay-as-you-go'}</span
+                            >${{ free: 'Free', go: 'Go subscription', paygo: 'Pay-as-you-go' }[plan]}</span
                         >
                     </span>
                     ${this._renderConfigChevron()}
@@ -1807,22 +1831,27 @@ export class MainView extends LitElement {
                         <select .value=${this._opencodePrefs.opencodePlan} @change=${e => this._saveOpencodePlan(e.target.value)}>
                             <option value="go" ?selected=${this._opencodePrefs.opencodePlan === 'go'}>Go subscription</option>
                             <option value="paygo" ?selected=${this._opencodePrefs.opencodePlan === 'paygo'}>Pay-as-you-go credits</option>
+                            <option value="free" ?selected=${free}>Free (OpenCode CLI)</option>
                         </select>
                     </div>
-                    <div class="form-group">
-                        <label class="form-label">OpenCode API Key</label>
-                        <input
-                            type="password"
-                            placeholder="oc_sk_..."
-                            .value=${this._opencodeKey}
-                            @input=${e => this._saveOpencodeKey(e.target.value)}
-                            class=${this._keyError || info.keyValid === false ? 'error' : ''}
-                        />
-                        <div class="form-hint">
-                            ${keyHint}
-                            <span class="link" @click=${() => this.onExternalLink('https://opencode.ai/console')}>Open the Console</span>
-                        </div>
-                    </div>
+                    ${
+                        free
+                            ? html`<div class="form-hint">${info.error || 'Runs through OpenCode on your computer. No API key required.'}</div>`
+                            : html`<div class="form-group">
+                                  <label class="form-label">OpenCode API Key</label>
+                                  <input
+                                      type="password"
+                                      placeholder="oc_sk_..."
+                                      .value=${this._opencodeKey}
+                                      @input=${e => this._saveOpencodeKey(e.target.value)}
+                                      class=${this._keyError || info.keyValid === false ? 'error' : ''}
+                                  />
+                                  <div class="form-hint">
+                                      ${keyHint}
+                                      <span class="link" @click=${() => this.onExternalLink('https://opencode.ai/console')}>Open the Console</span>
+                                  </div>
+                              </div>`
+                    }
                 </div>
             </details>
 
@@ -1830,7 +1859,7 @@ export class MainView extends LitElement {
                 <summary class="config-summary">
                     <span class="config-summary-text">
                         <span class="config-summary-title">Answers to speech and typed text</span>
-                        <span class="config-summary-description">${this._opencodePrefs.opencodeModel} · ${this._opencodePrefs.opencodeEffort}</span>
+                        <span class="config-summary-description">${this._opencodePrefs.opencodeModel}${free ? '' : ` · ${this._opencodePrefs.opencodeEffort}`}</span>
                     </span>
                     ${this._renderConfigChevron()}
                 </summary>
@@ -1845,7 +1874,7 @@ export class MainView extends LitElement {
                     <span class="config-summary-text">
                         <span class="config-summary-title">Answers to screenshots</span>
                         <span class="config-summary-description"
-                            >${this._opencodePrefs.opencodeImageModel} · ${this._opencodePrefs.opencodeImageEffort}</span
+                            >${this._opencodePrefs.opencodeImageModel}${free ? '' : ` · ${this._opencodePrefs.opencodeImageEffort}`}</span
                         >
                     </span>
                     ${this._renderConfigChevron()}
@@ -1895,7 +1924,7 @@ export class MainView extends LitElement {
                           `
                 }
                 <div class="page-subtitle">
-                    ${this._mode === 'byok' ? 'Bring your own API keys' : this._mode === 'claude' ? 'Use your Claude subscription' : this._mode === 'opencode' ? 'Use your OpenCode API key' : 'Run models locally on your machine'}
+                    ${this._mode === 'byok' ? 'Bring your own API keys' : this._mode === 'claude' ? 'Use your Claude subscription' : this._mode === 'opencode' ? 'Choose an OpenCode plan' : 'Run models locally on your machine'}
                 </div>
 
                 <!-- Cloud mode render branch intentionally disabled. -->

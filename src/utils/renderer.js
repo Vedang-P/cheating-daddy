@@ -192,12 +192,12 @@ async function initializeClaude(profile = 'interview') {
 async function initializeOpencode(profile = 'interview') {
     const creds = await storage.getCredentials();
     const apiKey = (creds.opencodeApiKey || '').trim();
-    if (!apiKey) {
+    const prefs = await storage.getPreferences();
+    if (!apiKey && prefs.opencodePlan !== 'free') {
         cheatingDaddy.setStatus('error');
         return false;
     }
 
-    const prefs = await storage.getPreferences();
     const settings = {
         plan: prefs.opencodePlan || 'go',
         model: prefs.opencodeModel || 'deepseek-v4.1-flash',

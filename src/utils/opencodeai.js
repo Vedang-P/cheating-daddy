@@ -4,11 +4,13 @@
 // speaks another API), so one request format covers all of them.
 const crypto = require('crypto');
 const { app, ipcMain } = require('electron');
+const freeCli = require('./opencode-cli');
 
 const BASE_URL = 'https://opencode.ai/inference';
 // Pay-as-you-go and the Go subscription are served from different base URLs
 const PLANS = { go: `${BASE_URL}/go`, paygo: BASE_URL };
 const DEFAULT_PLAN = 'go';
+const isPlan = plan => typeof plan === 'string' && (plan === 'free' || Object.hasOwn(PLANS, plan));
 
 function planBase(plan) {
     return PLANS[plan] || PLANS[DEFAULT_PLAN];
@@ -72,6 +74,14 @@ function mapModels(list) {
 // With a key the gateway lists only the models that key may call; without one it lists everything.
 // A rejected key (401) is reported so the settings screen can say so.
 async function listModels(apiKey, plan = DEFAULT_PLAN) {
+    if (plan === 'free') {
+        try {
+            const { models } = await freeCatalog();
+            return { models, keyValid: null, error: models.length ? '' : 'OpenCode currently lists no free chat models for this installation.' };
+        } catch (error) {
+            return { models: [], keyValid: null, error: error.message };
+        }
+    }
     const headers = { 'User-Agent': userAgent() };
     if (typeof apiKey === 'string' && apiKey.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
     try {
@@ -79,11 +89,27 @@ async function listModels(apiKey, plan = DEFAULT_PLAN) {
         if (response.status === 401) return { models: FALLBACK_MODELS, keyValid: false, error: 'This API key was rejected.' };
         if (!response.ok) return { models: FALLBACK_MODELS, keyValid: null, error: `Could not load models (HTTP ${response.status}).` };
         const json = await response.json();
-        const models = mapModels(Array.isArray(json.data) ? json.data : []);
+        const models = mapModels(Array.isArray(json.data) ? json.data : []).filter(m => plan !== 'paygo' || !isFree(m));
         return { models: models.length ? models : FALLBACK_MODELS, keyValid: headers.Authorization ? true : null, error: '' };
     } catch (error) {
         return { models: FALLBACK_MODELS, keyValid: null, error: `Could not reach OpenCode: ${error.message}` };
     }
+}
+
+function isFree(model) {
+    return model.price?.input === 0 && model.price?.output === 0;
+}
+
+async function freeCatalog() {
+    const { cli, ids } = await freeCli.listModelIds();
+    const response = await fetch(`${BASE_URL}/v1/models`, {
+        headers: { 'User-Agent': userAgent() },
+        signal: AbortSignal.timeout(MODELS_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`Could not load OpenCode's free model catalog (HTTP ${response.status}).`);
+    const json = await response.json();
+    const models = mapModels(Array.isArray(json.data) ? json.data : []).filter(model => isFree(model) && ids.has(model.id));
+    return { cli, models };
 }
 
 // Removes <think>…</think> blocks some models put in the answer text (including one still being written)
@@ -152,7 +178,7 @@ function normalizeSettings(raw) {
     // undefined = use the default backup; '' = no backup
     if (raw.fallbackModel !== undefined && raw.fallbackModel !== '' && !modelOk(raw.fallbackModel)) return null;
     const plan = raw.plan === undefined ? DEFAULT_PLAN : raw.plan;
-    if (!PLANS[plan]) return null;
+    if (!isPlan(plan)) return null;
     return {
         plan,
         model: raw.model,
@@ -173,9 +199,10 @@ function normalizeKey(raw) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 class OpenCodeClient {
-    constructor({ apiKey, settings, models = [] }) {
+    constructor({ apiKey, settings, models = [], cli }) {
         this.apiKey = apiKey;
         this.settings = settings;
+        this.cli = cli;
         this.modelInfo = new Map(models.map(m => [m.id, m]));
         // One stable ID for the whole run lets the gateway route the conversation consistently and reuse its prompt cache
         this.sessionId = `ses_${crypto.randomBytes(32).toString('hex')}`;
@@ -199,7 +226,8 @@ class OpenCodeClient {
 
     identityNote(model) {
         // Without this, models trained on other models' output often claim to be Claude/GPT when asked what they are
-        return `Model identity: you are ${model}, accessed through the OpenCode API. Questions like "tell me about yourself" or "who are you" are addressed to the user, not to you: answer them in your role above, as the user would. Only when someone explicitly asks which AI, model or LLM is answering, say it is ${model} via the OpenCode API; never claim to be Claude, ChatGPT or any other model.`;
+        const source = this.cli ? 'the OpenCode CLI' : 'the OpenCode API';
+        return `Model identity: you are ${model}, accessed through ${source}. Questions like "tell me about yourself" or "who are you" are addressed to the user, not to you: answer them in your role above, as the user would. Only when someone explicitly asks which AI, model or LLM is answering, say it is ${model} via ${source}; never claim to be Claude, ChatGPT or any other model.`;
     }
 
     // The backup model for this kind of request, or null when none is set or it could not do the job
@@ -309,6 +337,7 @@ class OpenCodeClient {
 
     // Tries the reasoning spellings in order (see reasoningAttempts); returns the result of the one the gateway accepts
     async sendWithReasoningFallback(model, messages, effort, onText, signal) {
+        if (this.cli) return this.send(model, messages, {}, onText, signal);
         const attempts = this.reasoningAttempts(effort);
         const memoKey = `${model}|${effort}`;
         let index = this.reasoningStart.get(memoKey) || 0;
@@ -340,6 +369,13 @@ class OpenCodeClient {
         };
         try {
             touch(FIRST_DATA_TIMEOUT_MS);
+            if (this.cli) {
+                const info = this.modelInfo.get(model);
+                if (!info) return { error: 'Choose an available free OpenCode model in settings.', kind: 'unavailable' };
+                const hasImage = messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === 'image_url'));
+                if (hasImage && !info.images) return { error: 'Choose a free OpenCode model that supports screenshots.', kind: 'unavailable' };
+                return await freeCli.request(this.cli, model, messages, controller.signal, onText, () => touch(STALL_TIMEOUT_MS));
+            }
             const response = await fetch(`${planBase(this.settings.plan)}/openai/v1/chat/completions`, {
                 method: 'POST',
                 headers: {
@@ -452,6 +488,12 @@ class OpenCodeClient {
 
 // Confirms the key before a session starts, so a wrong key fails at Start instead of on the first question
 async function createClient({ apiKey, settings }) {
+    if (settings.plan === 'free') {
+        const { cli, models } = await freeCatalog();
+        if (!models.some(model => model.id === settings.model)) throw new Error('Choose an available free OpenCode text model in settings.');
+        const fallbackModel = models.some(model => model.id === settings.fallbackModel) ? settings.fallbackModel : '';
+        return new OpenCodeClient({ settings: { ...settings, fallbackModel }, models, cli });
+    }
     const checked = await listModels(apiKey, settings.plan);
     if (checked.keyValid === false) throw new Error('OpenCode rejected the API key. Check it in the OpenCode settings.');
     const notes = [];
@@ -486,7 +528,7 @@ function fitEffort(models, modelId, effort) {
 }
 
 function setupOpencodeIpcHandlers() {
-    ipcMain.handle('opencode-models', (event, apiKey, plan) => listModels(normalizeKey(apiKey) || undefined, PLANS[plan] ? plan : DEFAULT_PLAN));
+    ipcMain.handle('opencode-models', (event, apiKey, plan) => listModels(normalizeKey(apiKey) || undefined, isPlan(plan) ? plan : DEFAULT_PLAN));
 }
 
 module.exports = {
