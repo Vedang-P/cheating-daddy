@@ -3,10 +3,15 @@ const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 
 module.exports = {
     packagerConfig: {
-        asar: true,
+        // The Claude Code program that ships with the Agent SDK must be startable, so it stays outside app.asar
+        asar: { unpack: '**/@anthropic-ai/claude-agent-sdk-*/**' },
         extraResource: ['./src/assets/SystemAudioDump'],
         name: 'Cheating Daddy',
         icon: 'src/assets/logo',
+        // Shown by macOS when the app first asks for the microphone (only used when microphone input is on)
+        extendInfo: {
+            NSMicrophoneUsageDescription: 'Cheating Daddy transcribes your microphone when you turn on microphone input in Settings.',
+        },
         // use `security find-identity -v -p codesigning` to find your identity
         // for macos signing
         // also fuck apple

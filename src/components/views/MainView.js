@@ -1,5 +1,18 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
 
+const CLAUDE_EFFORT_LABELS = {
+    low: 'Low (fastest)',
+    medium: 'Medium (default)',
+    high: 'High',
+    xhigh: 'Extra high',
+    max: 'Max (slowest)',
+};
+const CLAUDE_DEFAULT_MODELS = [
+    { value: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { value: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { value: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+];
+
 const LOCAL_LLM_PRESETS = [
     { value: 'unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M', label: 'Qwen 3.5 0.8B Q4 — 0.74 GB · Fastest' },
     { value: 'unsloth/Qwen3.5-0.8B-GGUF:Q8_0', label: 'Qwen 3.5 0.8B Q8 — 1.02 GB' },
@@ -681,6 +694,60 @@ export class MainView extends LitElement {
             color: var(--warning);
             line-height: var(--line-height);
         }
+
+        .start-error {
+            padding: 10px 12px;
+            border: 1px solid rgba(239, 68, 68, 0.4);
+            border-radius: var(--radius-sm);
+            background: rgba(239, 68, 68, 0.1);
+            color: var(--text-primary);
+            font-size: var(--font-size-xs);
+            line-height: var(--line-height);
+            user-select: text;
+            cursor: text;
+        }
+
+        .provider-status {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: var(--space-sm);
+            font-size: var(--font-size-xs);
+            line-height: var(--line-height);
+            color: var(--text-secondary);
+            user-select: text;
+        }
+
+        .provider-status.ok {
+            color: var(--success, #22c55e);
+        }
+
+        .provider-status.error {
+            color: var(--danger, #ef4444);
+        }
+
+        .provider-status button,
+        .key-row button {
+            flex: none;
+            padding: 0;
+            border: none;
+            background: none;
+            color: var(--text-secondary);
+            font: inherit;
+            font-size: var(--font-size-xs);
+            text-decoration: underline;
+            cursor: pointer;
+        }
+
+        .key-row {
+            display: flex;
+            align-items: center;
+            gap: var(--space-sm);
+        }
+
+        .key-row input {
+            flex: 1;
+        }
     `;
 
     static properties = {
@@ -692,18 +759,24 @@ export class MainView extends LitElement {
         whisperDownloading: { type: Boolean },
         downloadProgress: { type: Object },
         onCancelDownload: { type: Function },
+        startError: { type: String },
+        onClearStartError: { type: Function },
         // Internal state
         _mode: { state: true },
-        _token: { state: true },
-        _geminiKey: { state: true },
-        _groqKey: { state: true },
-        _openaiKey: { state: true },
-        _geminiLiveModel: { state: true },
-        _groqModel: { state: true },
-        _groqImageModel: { state: true },
-        _disableGroqThinking: { state: true },
-        _tokenError: { state: true },
         _keyError: { state: true },
+        // OpenCode state
+        _ocModels: { state: true },
+        _ocModelsLoading: { state: true },
+        _ocModelsError: { state: true },
+        _ocModel: { state: true },
+        _ocVariant: { state: true },
+        // Claude state
+        _claudeModels: { state: true },
+        _claudeModel: { state: true },
+        _claudeEffort: { state: true },
+        _claudeAuth: { state: true },
+        _claudeSigningIn: { state: true },
+        _claudeLoginUrl: { state: true },
         // Local AI state
         _localLlmModel: { state: true },
         _useCustomLocalLlmModel: { state: true },
@@ -721,18 +794,25 @@ export class MainView extends LitElement {
         this.whisperDownloading = false;
         this.downloadProgress = { active: false, label: '', percentage: null };
         this.onCancelDownload = () => {};
+        this.startError = '';
+        this.onClearStartError = () => {};
 
-        this._mode = 'byok';
-        this._token = '';
-        this._geminiKey = '';
-        this._groqKey = '';
-        this._openaiKey = '';
-        this._geminiLiveModel = 'gemini-3.1-flash-live-preview';
-        this._groqModel = 'qwen/qwen3.6-27b';
-        this._groqImageModel = 'qwen/qwen3.6-27b';
-        this._disableGroqThinking = true;
-        this._tokenError = false;
+        this._mode = 'opencode';
         this._keyError = false;
+        this._ocModels = null;
+        this._ocModelsLoading = false;
+        this._ocModelsError = '';
+        this._ocModel = 'opencode/deepseek-v4.1-flash-free';
+        this._ocVariant = '';
+        this._claudeModels = null;
+        this._claudeModel = 'claude-sonnet-5-5';
+        this._claudeEffort = 'medium';
+        this._claudeAuth = { state: 'idle' };
+        this._claudeSigningIn = false;
+        this._claudeLoginUrl = '';
+        this._onClaudeLoginUrl = (_, url) => {
+            this._claudeLoginUrl = typeof url === 'string' && url.startsWith('https://') ? url : '';
+        };
         this._showLocalHelp = false;
         this._localLlmModel = 'unsloth/Qwen3.5-4B-GGUF:Q4_K_M';
         this._useCustomLocalLlmModel = false;
@@ -749,28 +829,15 @@ export class MainView extends LitElement {
 
     async _loadFromStorage() {
         try {
-            const [config, prefs, creds] = await Promise.all([
-                cheatingDaddy.storage.getConfig(),
-                cheatingDaddy.storage.getPreferences(),
-                cheatingDaddy.storage.getCredentials().catch(() => ({})),
-            ]);
+            const prefs = await cheatingDaddy.storage.getPreferences();
 
-            const storedMode = prefs.providerMode || 'byok';
-            this._mode = storedMode === 'cloud' ? 'byok' : storedMode;
+            // The main process maps modes this version no longer has (Gemini, cloud) to OpenCode
+            this._mode = ['opencode', 'claude', 'local'].includes(prefs.providerMode) ? prefs.providerMode : 'opencode';
 
-            if (storedMode === 'cloud') {
-                await cheatingDaddy.storage.updatePreference('providerMode', this._mode);
-            }
-
-            // Load keys
-            this._token = creds.cloudToken || '';
-            this._geminiKey = (await cheatingDaddy.storage.getApiKey().catch(() => '')) || '';
-            this._groqKey = (await cheatingDaddy.storage.getGroqApiKey().catch(() => '')) || '';
-            this._openaiKey = creds.openaiKey || '';
-            this._geminiLiveModel = config.geminiLiveModel || 'gemini-3.1-flash-live-preview';
-            this._groqModel = config.groqModel || 'qwen/qwen3.6-27b';
-            this._groqImageModel = config.groqImageModel || 'qwen/qwen3.6-27b';
-            this._disableGroqThinking = config.disableGroqThinking === true;
+            this._ocModel = prefs.opencodeModel || 'opencode/deepseek-v4.1-flash-free';
+            this._ocVariant = prefs.opencodeVariant || '';
+            this._claudeModel = prefs.claudeModel || 'claude-sonnet-5-5';
+            this._claudeEffort = prefs.claudeEffort || 'medium';
 
             // Load local AI settings
             this._localLlmModel = prefs.localLlmModel || 'unsloth/Qwen3.5-4B-GGUF:Q4_K_M';
@@ -778,19 +845,104 @@ export class MainView extends LitElement {
             this._whisperModel = prefs.whisperModel || 'tiny.en';
 
             this.requestUpdate();
+            this._loadModeDetails();
         } catch (e) {
             console.error('Error loading MainView storage:', e);
         }
     }
 
+    // Fetches what the current mode's form shows: OpenCode's models, or the Claude sign-in state
+    _loadModeDetails() {
+        if (this._mode === 'opencode') {
+            this._loadOpencodeModels();
+        } else if (this._mode === 'claude') {
+            this._loadClaude();
+        }
+    }
+
+    async _loadOpencodeModels(force = false) {
+        if (this._ocModelsLoading || (this._ocModels && !force)) return;
+        this._ocModelsLoading = true;
+        this._ocModelsError = '';
+        try {
+            const result = await cheatingDaddy.listOpencodeModels();
+            if (result?.success) {
+                this._ocModels = result.models;
+            } else {
+                this._ocModelsError = result?.error || 'Could not list OpenCode models.';
+            }
+        } catch (error) {
+            this._ocModelsError = error.message;
+        } finally {
+            this._ocModelsLoading = false;
+        }
+    }
+
+    async _loadClaude() {
+        await this._checkClaude();
+        this._loadClaudeModels();
+    }
+
+    async _checkClaude() {
+        this._claudeAuth = { state: 'checking' };
+        try {
+            const status = await cheatingDaddy.claude.status();
+            if (status.loggedIn) {
+                this._claudeAuth = { state: 'signedIn', email: status.email, plan: status.subscriptionType, method: status.authMethod };
+            } else if (status.available === false) {
+                this._claudeAuth = { state: 'error', message: status.error || 'Claude Code is not available.' };
+            } else {
+                this._claudeAuth = { state: 'signedOut' };
+            }
+        } catch (error) {
+            this._claudeAuth = { state: 'error', message: error.message };
+        }
+    }
+
+    async _loadClaudeModels() {
+        try {
+            const models = await cheatingDaddy.claude.models();
+            if (Array.isArray(models) && models.length) this._claudeModels = models;
+        } catch (error) {
+            console.error('Could not list Claude models:', error);
+        }
+    }
+
+    // Claude Code opens Anthropic's sign-in page; the account is stored by Claude Code, not by this app
+    async _signInClaude() {
+        if (this._claudeSigningIn) return;
+        this._claudeSigningIn = true;
+        this._claudeLoginUrl = '';
+        try {
+            const result = await cheatingDaddy.claude.login();
+            if (result?.success) {
+                await this._checkClaude();
+                this._claudeModels = null;
+                this._loadClaudeModels();
+            } else {
+                this._claudeAuth = { state: 'error', message: result?.error || 'Sign-in did not finish.' };
+            }
+        } finally {
+            this._claudeSigningIn = false;
+            this._claudeLoginUrl = '';
+        }
+    }
+
+    async _signOutClaude() {
+        await cheatingDaddy.claude.logout();
+        await this._checkClaude();
+    }
+
     connectedCallback() {
         super.connectedCallback();
         document.addEventListener('keydown', this.boundKeydownHandler);
+        window.require?.('electron').ipcRenderer.on('claude-login-url', this._onClaudeLoginUrl);
     }
 
     disconnectedCallback() {
         super.disconnectedCallback();
         document.removeEventListener('keydown', this.boundKeydownHandler);
+        window.require?.('electron').ipcRenderer.removeListener('claude-login-url', this._onClaudeLoginUrl);
         if (this._animId) cancelAnimationFrame(this._animId);
     }
 
@@ -916,66 +1068,45 @@ export class MainView extends LitElement {
 
     async _saveMode(mode) {
         this._mode = mode;
-        this._tokenError = false;
         this._keyError = false;
+        this.onClearStartError();
         await cheatingDaddy.storage.updatePreference('providerMode', mode);
         this.requestUpdate();
+        this._loadModeDetails();
     }
 
-    async _saveToken(val) {
-        this._token = val;
-        this._tokenError = false;
-        try {
-            const creds = await cheatingDaddy.storage.getCredentials().catch(() => ({}));
-            await cheatingDaddy.storage.setCredentials({ ...creds, cloudToken: val });
-        } catch (e) {}
-        this.requestUpdate();
+    async _saveOpencodeModel(modelId) {
+        this._ocModel = modelId;
+        // Reasoning levels differ per model, so the choice goes back to the fastest
+        this._ocVariant = '';
+        this.onClearStartError();
+        await cheatingDaddy.storage.updatePreference('opencodeModel', modelId);
+        await cheatingDaddy.storage.updatePreference('opencodeVariant', '');
     }
 
-    async _saveGeminiKey(val) {
-        this._geminiKey = val;
-        this._keyError = false;
-        await cheatingDaddy.storage.setApiKey(val);
-        this.requestUpdate();
+    async _saveOpencodeVariant(variant) {
+        this._ocVariant = variant;
+        await cheatingDaddy.storage.updatePreference('opencodeVariant', variant);
     }
 
-    async _saveGroqKey(val) {
-        this._groqKey = val;
-        await cheatingDaddy.storage.setGroqApiKey(val);
-        this.requestUpdate();
+    _claudeModelList() {
+        return this._claudeModels || CLAUDE_DEFAULT_MODELS;
     }
 
-    async _saveGeminiLiveModel(val) {
-        this._geminiLiveModel = val;
-        await cheatingDaddy.storage.updateConfig('geminiLiveModel', val);
-        this.requestUpdate();
+    async _saveClaudeModel(model) {
+        this._claudeModel = model;
+        this.onClearStartError();
+        await cheatingDaddy.storage.updatePreference('claudeModel', model);
+        // Keep the effort level if the new model has it, otherwise go back to medium
+        const efforts = this._claudeModelList().find(entry => entry.value === model)?.efforts || [];
+        if (!efforts.includes(this._claudeEffort)) {
+            await this._saveClaudeEffort(efforts.includes('medium') ? 'medium' : efforts[0] || 'medium');
+        }
     }
 
-    async _saveGroqModel(val) {
-        this._groqModel = val;
-        await cheatingDaddy.storage.updateConfig('groqModel', val);
-        this.requestUpdate();
-    }
-
-    async _saveGroqImageModel(val) {
-        this._groqImageModel = val;
-        await cheatingDaddy.storage.updateConfig('groqImageModel', val);
-        this.requestUpdate();
-    }
-
-    async _saveDisableGroqThinking(disabled) {
-        this._disableGroqThinking = disabled;
-        await cheatingDaddy.storage.updateConfig('disableGroqThinking', disabled);
-        this.requestUpdate();
-    }
-
-    async _saveOpenaiKey(val) {
-        this._openaiKey = val;
-        try {
-            const creds = await cheatingDaddy.storage.getCredentials().catch(() => ({}));
-            await cheatingDaddy.storage.setCredentials({ ...creds, openaiKey: val });
-        } catch (e) {}
-        this.requestUpdate();
+    async _saveClaudeEffort(effort) {
+        this._claudeEffort = effort;
+        await cheatingDaddy.storage.updatePreference('claudeEffort', effort);
     }
 
     async _saveLocalLlmModel(val) {
@@ -1019,39 +1150,20 @@ export class MainView extends LitElement {
 
     // ── Start ──
 
+    // OpenCode and Claude are checked when the session starts; their problems come back as the start error
     _handleStart() {
         if (this.isInitializing || this.downloadProgress.active) return;
-
-        if (this._mode === 'byok') {
-            if (!this._geminiKey.trim()) {
-                this._keyError = true;
-                this.requestUpdate();
-                return;
-            }
-        } else if (this._mode === 'local') {
-            if (!this._localLlmModel.trim()) {
-                return;
-            }
-        }
+        if (this._mode === 'local' && !this._localLlmModel.trim()) return;
 
         this.onStart();
-    }
-
-    triggerApiKeyError() {
-        this._keyError = this._mode !== 'local';
-        this.requestUpdate();
-        setTimeout(() => {
-            this._tokenError = false;
-            this._keyError = false;
-            this.requestUpdate();
-        }, 2000);
     }
 
     // ── Render helpers ──
 
     _renderStartButton() {
         const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
-        const isDownloading = this._mode === 'local' && this.downloadProgress.active;
+        // Every mode prepares Whisper (and checks its service) before the session starts
+        const isDownloading = this.downloadProgress.active;
         const percentage = this.downloadProgress.percentage;
         const hasPercentage = Number.isFinite(percentage);
 
@@ -1115,20 +1227,21 @@ export class MainView extends LitElement {
                         : ''
                 }
                 <span class="btn-label">
-                    ${isDownloading ? (hasPercentage ? `${percentage}%` : 'Preparing...') : 'Start Session'}
-                    ${isDownloading ? '' : html`<span class="shortcut-hint">${isMac ? cmdIcon : ctrlIcon}${enterIcon}</span>`}
+                    ${isDownloading ? (hasPercentage ? `${percentage}%` : 'Preparing...') : this.isInitializing ? 'Starting...' : 'Start Session'}
+                    ${isDownloading || this.isInitializing ? '' : html`<span class="shortcut-hint">${isMac ? cmdIcon : ctrlIcon}${enterIcon}</span>`}
                 </span>
             </button>
             ${
                 isDownloading
                     ? html`
                           <div class="download-controls">
-                              <span>Downloading: ${this.downloadProgress.label || 'Local AI files'}</span>
+                              <span>${hasPercentage ? 'Downloading: ' : ''}${this.downloadProgress.label || 'Preparing local files'}</span>
                               <button class="download-cancel" @click=${() => this.onCancelDownload()}>Cancel</button>
                           </div>
                       `
                     : ''
             }
+            ${this.startError ? html`<div class="start-error" role="alert">${this.startError}</div>` : ''}
         `;
     }
 
@@ -1142,12 +1255,6 @@ export class MainView extends LitElement {
         `;
     }
 
-    // ── Cloud mode ──
-    // Cloud UI intentionally disabled. Backend cloud wiring is still present in
-    // the codebase, but the renderer no longer exposes this setup path.
-
-    // ── BYOK mode ──
-
     _renderConfigChevron() {
         return html`
             <svg class="config-chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -1156,89 +1263,212 @@ export class MainView extends LitElement {
         `;
     }
 
-    _renderByokMode() {
+    _renderModeLinks() {
+        const modes = [
+            ['opencode', 'Use OpenCode'],
+            ['claude', 'Use Claude'],
+            ['local', 'Use local AI'],
+        ];
+        return html`
+            <div class="mode-links">
+                ${modes
+                    .filter(([mode]) => mode !== this._mode)
+                    .map(([mode, label]) => html`<button class="mode-link" @click=${() => this._saveMode(mode)}>${label}</button>`)}
+            </div>
+        `;
+    }
+
+    _renderTranscriptionSection() {
         return html`
             <details class="config-section">
                 <summary class="config-summary">
                     <span class="config-summary-text">
                         <span class="config-summary-title">Transcription</span>
-                        <span class="config-summary-description">Gemini Live connection</span>
+                        <span class="config-summary-description">Whisper speech-to-text, on this computer</span>
                     </span>
                     ${this._renderConfigChevron()}
                 </summary>
-                <div class="config-content">
-                    <div class="form-group">
-                        <label class="form-label">Gemini API Key</label>
-                        <input
-                            type="password"
-                            placeholder="Required"
-                            .value=${this._geminiKey}
-                            @input=${e => this._saveGeminiKey(e.target.value)}
-                            class=${this._keyError ? 'error' : ''}
-                        />
-                        <div class="form-hint">
-                            <span class="link" @click=${() => this.onExternalLink('https://aistudio.google.com/apikey')}>Get Gemini key</span>
-                        </div>
-                    </div>
-
-                    <div class="form-group">
-                        <label class="form-label">Gemini Live Model</label>
-                        <input type="text" .value=${this._geminiLiveModel} @input=${e => this._saveGeminiLiveModel(e.target.value)} />
-                    </div>
-                </div>
+                <div class="config-content">${this._renderWhisperSelect()}</div>
             </details>
+        `;
+    }
 
-            <details class="config-section">
-                <summary class="config-summary">
-                    <span class="config-summary-text">
-                        <span class="config-summary-title">AI responses</span>
-                        <span class="config-summary-description">Groq key and response model</span>
-                    </span>
-                    ${this._renderConfigChevron()}
-                </summary>
-                <div class="config-content">
-                    <div class="form-group">
-                        <label class="form-label">Groq API Key</label>
-                        <input type="password" placeholder="Optional" .value=${this._groqKey} @input=${e => this._saveGroqKey(e.target.value)} />
-                        <div class="form-hint">
-                            <span class="link" @click=${() => this.onExternalLink('https://console.groq.com/keys')}>Get Groq key</span>
-                        </div>
-                    </div>
+    // ── OpenCode mode ──
 
-                    <div class="form-group">
-                        <label class="form-label">Groq Model</label>
-                        <input type="text" .value=${this._groqModel} @input=${e => this._saveGroqModel(e.target.value)} />
-                    </div>
-
-                    <div class="form-group">
-                        <label class="form-label">Groq Image Model</label>
-                        <input type="text" .value=${this._groqImageModel} @input=${e => this._saveGroqImageModel(e.target.value)} />
-                    </div>
-
-                    <label class="config-checkbox">
-                        <input
-                            type="checkbox"
-                            .checked=${this._disableGroqThinking}
-                            @change=${e => this._saveDisableGroqThinking(e.target.checked)}
-                        />
-                        <span class="config-checkbox-text">
-                            <span class="config-summary-title">Disable thinking</span>
-                            <span class="config-summary-description">Faster responses with less internal reasoning</span>
-                        </span>
-                    </label>
-
-                    <div class="config-note">
-                        If the Groq API key is empty, Gemini Live is used for answers instead. Its answer quality may be lower.
-                    </div>
+    _renderOpencodeModelSelect() {
+        if (this._ocModelsLoading && !this._ocModels) {
+            return html`<div class="provider-status">Loading the models in your OpenCode...</div>`;
+        }
+        if (this._ocModelsError && !this._ocModels) {
+            return html`
+                <div class="provider-status error">
+                    <span>${this._ocModelsError}</span>
+                    <button @click=${() => this._loadOpencodeModels(true)}>Try again</button>
                 </div>
-            </details>
+            `;
+        }
 
-            ${this._renderStartButton()} ${this._renderDivider()}
+        const models = this._ocModels || [];
+        const savedIsListed = models.some(model => model.id === this._ocModel);
+        const free = models.filter(model => model.free);
+        const subscription = models.filter(model => !model.free);
+        return html`
+            <select @change=${e => this._saveOpencodeModel(e.target.value)}>
+                ${savedIsListed ? '' : html`<option value=${this._ocModel} selected>${this._ocModel} (not offered by your OpenCode)</option>`}
+                ${
+                    free.length
+                        ? html`<optgroup label="Free">
+                              ${free.map(model => html`<option value=${model.id} ?selected=${model.id === this._ocModel}>${model.name}</option>`)}
+                          </optgroup>`
+                        : ''
+                }
+                ${
+                    subscription.length
+                        ? html`<optgroup label="OpenCode Go subscription">
+                              ${subscription.map(model => html`<option value=${model.id} ?selected=${model.id === this._ocModel}>${model.name}</option>`)}
+                          </optgroup>`
+                        : ''
+                }
+            </select>
+        `;
+    }
 
-            <!-- Cloud promo intentionally removed from the active UI. -->
+    _renderOpencodeVariantSelect() {
+        const model = (this._ocModels || []).find(entry => entry.id === this._ocModel);
+        const variants = model?.variants || [];
+        if (variants.length === 0) return '';
 
-            <div class="mode-links">
-                <button class="mode-link" @click=${() => this._saveMode('local')}>Use local AI</button>
+        return html`
+            <div class="form-group">
+                <label class="form-label">Reasoning</label>
+                <select @change=${e => this._saveOpencodeVariant(e.target.value)}>
+                    <option value="" ?selected=${!this._ocVariant}>Fastest (default)</option>
+                    ${variants.map(variant => html`<option value=${variant} ?selected=${variant === this._ocVariant}>${variant}</option>`)}
+                </select>
+                <div class="form-hint">Higher levels think longer before answering.</div>
+            </div>
+        `;
+    }
+
+    _renderOpencodeMode() {
+        return html`
+            <div class="form-group">
+                <label class="form-label">Model</label>
+                ${this._renderOpencodeModelSelect()}
+                <div class="form-hint">
+                    Only models that can read screenshots are listed. Answers go through the OpenCode installed on this Mac.
+                    <span class="link" @click=${() => this.onExternalLink('https://opencode.ai/docs/')}>OpenCode docs</span>
+                </div>
+            </div>
+
+            ${this._renderOpencodeVariantSelect()} ${this._renderTranscriptionSection()}
+
+            <div class="config-note">
+                Free models are free for a limited time and have a daily limit. Go models use your OpenCode Go subscription. Sign in once with
+                "opencode auth login" in Terminal. Speech is transcribed in English.
+            </div>
+
+            ${this._renderStartButton()} ${this._renderDivider()} ${this._renderModeLinks()}
+        `;
+    }
+
+    // ── Claude mode ──
+
+    _renderClaudeAccount() {
+        const auth = this._claudeAuth || { state: 'idle' };
+
+        if (this._claudeSigningIn) {
+            return html`
+                <div class="provider-status">
+                    <span>Finish signing in on the Anthropic page in your browser...</span>
+                    ${
+                        this._claudeLoginUrl
+                            ? html`<button @click=${() => this.onExternalLink(this._claudeLoginUrl)}>Open the page again</button>`
+                            : ''
+                    }
+                </div>
+            `;
+        }
+        if (auth.state === 'checking') {
+            return html`<div class="provider-status">Checking your Claude sign-in...</div>`;
+        }
+        if (auth.state === 'signedIn') {
+            const plan = auth.plan ? ` (${auth.plan})` : '';
+            return html`
+                <div class="provider-status ok">
+                    <span>Signed in${auth.email ? ` as ${auth.email}` : ''}${plan}</span>
+                    <button @click=${() => this._signOutClaude()}>Sign out</button>
+                </div>
+            `;
+        }
+        if (auth.state === 'error') {
+            return html`
+                <div class="provider-status error">
+                    <span>${auth.message}</span>
+                    <button @click=${() => this._checkClaude()}>Check again</button>
+                </div>
+            `;
+        }
+        return html`
+            <div class="key-row">
+                <span class="form-hint">Not signed in.</span>
+                <button @click=${() => this._signInClaude()}>Sign in with Claude</button>
+            </div>
+        `;
+    }
+
+    _renderClaudeMode() {
+        const models = this._claudeModelList();
+        const efforts = models.find(model => model.value === this._claudeModel)?.efforts || ['low', 'medium', 'high'];
+        const savedIsListed = models.some(model => model.value === this._claudeModel);
+
+        return html`
+            <div class="form-group">
+                <label class="form-label">Model</label>
+                <select @change=${e => this._saveClaudeModel(e.target.value)}>
+                    ${savedIsListed ? '' : html`<option value=${this._claudeModel} selected>${this._claudeModel}</option>`}
+                    ${models.map(model => html`<option value=${model.value} ?selected=${model.value === this._claudeModel}>${model.label}</option>`)}
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">Effort</label>
+                <select @change=${e => this._saveClaudeEffort(e.target.value)}>
+                    ${efforts.map(effort => html`<option value=${effort} ?selected=${effort === this._claudeEffort}>${CLAUDE_EFFORT_LABELS[effort] || effort}</option>`)}
+                </select>
+                <div class="form-hint">How long Claude thinks before answering. Lower is faster.</div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">Claude account</label>
+                ${this._renderClaudeAccount()}
+                <div class="form-hint">
+                    Uses your Claude subscription through Claude Code. You sign in on Anthropic's own page, and Claude Code keeps the login: this app
+                    never sees it.
+                </div>
+            </div>
+
+            ${this._renderTranscriptionSection()}
+
+            <div class="config-note">Answers count toward your Claude plan's usage limits. Claude gets no tools: it only reads what you send it.</div>
+
+            ${this._renderStartButton()} ${this._renderDivider()} ${this._renderModeLinks()}
+        `;
+    }
+
+    _renderWhisperSelect() {
+        return html`
+            <div class="form-group">
+                <div class="whisper-label-row">
+                    <label class="form-label">Whisper Model</label>
+                    ${this.whisperDownloading ? html`<div class="whisper-spinner"></div>` : ''}
+                </div>
+                <select .value=${this._whisperModel} @change=${e => this._saveWhisperModel(e.target.value)}>
+                    <option value="tiny.en" ?selected=${this._whisperModel === 'tiny.en'}>Tiny English (75 MB, fastest)</option>
+                    <option value="base.en" ?selected=${this._whisperModel === 'base.en'}>Base English (142 MB)</option>
+                    <option value="small.en" ?selected=${this._whisperModel === 'small.en'}>Small English (466 MB, most accurate)</option>
+                </select>
+                <div class="form-hint">${this.whisperDownloading ? 'Downloading model...' : 'Downloaded automatically on first use'}</div>
             </div>
         `;
     }
@@ -1282,37 +1512,7 @@ export class MainView extends LitElement {
                 </div>
             </details>
 
-            <details class="config-section">
-                <summary class="config-summary">
-                    <span class="config-summary-text">
-                        <span class="config-summary-title">Transcription</span>
-                        <span class="config-summary-description">Whisper speech-to-text model</span>
-                    </span>
-                    ${this._renderConfigChevron()}
-                </summary>
-                <div class="config-content">
-                    <div class="form-group">
-                        <div class="whisper-label-row">
-                            <label class="form-label">Whisper Model</label>
-                            ${this.whisperDownloading ? html`<div class="whisper-spinner"></div>` : ''}
-                        </div>
-                        <select .value=${this._whisperModel} @change=${e => this._saveWhisperModel(e.target.value)}>
-                            <option value="tiny.en" ?selected=${this._whisperModel === 'tiny.en'}>Tiny English (75 MB, fastest)</option>
-                            <option value="base.en" ?selected=${this._whisperModel === 'base.en'}>Base English (142 MB)</option>
-                            <option value="small.en" ?selected=${this._whisperModel === 'small.en'}>Small English (466 MB, most accurate)</option>
-                        </select>
-                        <div class="form-hint">${this.whisperDownloading ? 'Downloading model...' : 'Downloaded automatically on first use'}</div>
-                    </div>
-                </div>
-            </details>
-
-            ${this._renderStartButton()} ${this._renderDivider()}
-
-            <!-- Cloud promo intentionally removed from the active UI. -->
-
-            <div class="mode-links">
-                <button class="mode-link" @click=${() => this._saveMode('byok')}>Use own API keys</button>
-            </div>
+            ${this._renderTranscriptionSection()} ${this._renderStartButton()} ${this._renderDivider()} ${this._renderModeLinks()}
         `;
     }
 
@@ -1339,12 +1539,24 @@ export class MainView extends LitElement {
                                   <button class="help-btn" @click=${this._openLocalHelp} aria-label="Open Local AI help">${helpIcon}</button>
                               </div>
                           `
-                        : html` <div class="page-title">${html`Cheating Daddy <span class="mode-suffix">BYOK</span>`}</div> `
+                        : html`
+                              <div class="page-title">
+                                  Cheating Daddy <span class="mode-suffix">${this._mode === 'claude' ? 'Claude' : 'OpenCode'}</span>
+                              </div>
+                          `
                 }
-                <div class="page-subtitle">${this._mode === 'byok' ? 'Bring your own API keys' : 'Run models locally on your machine'}</div>
+                <div class="page-subtitle">
+                    ${
+                        {
+                            opencode: 'Answers from OpenCode models, including free ones',
+                            claude: 'Answers from Claude through the Claude API',
+                            local: 'Run models locally on your machine',
+                        }[this._mode]
+                    }
+                </div>
 
-                <!-- Cloud mode render branch intentionally disabled. -->
-                ${this._mode === 'byok' ? this._renderByokMode() : ''} ${this._mode === 'local' ? this._renderLocalMode() : ''}
+                ${this._mode === 'opencode' ? this._renderOpencodeMode() : ''} ${this._mode === 'claude' ? this._renderClaudeMode() : ''}
+                ${this._mode === 'local' ? this._renderLocalMode() : ''}
             </div>
             ${this._mode === 'local' && this._showLocalHelp ? this._renderLocalHelp(closeIcon) : ''}
         `;
@@ -1398,7 +1610,7 @@ export class MainView extends LitElement {
                             <div class="help-section-title">Computer hanging or slow?</div>
                             <div class="help-section-text">
                                 Running models locally uses a lot of RAM and CPU. If your computer slows down or freezes, it's likely the LLM. Switch
-                                back to BYOK mode if you want to use a hosted provider instead.
+                                to OpenCode or Claude to use a hosted model instead.
                             </div>
                         </div>
 
@@ -1406,10 +1618,10 @@ export class MainView extends LitElement {
                             class="help-cloud-btn"
                             @click=${() => {
                                 this._closeLocalHelp();
-                                this._saveMode('byok');
+                                this._saveMode('opencode');
                             }}
                         >
-                            Switch to BYOK
+                            Switch to OpenCode
                         </button>
                     </div>
                 </section>

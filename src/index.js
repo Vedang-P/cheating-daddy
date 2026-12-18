@@ -3,16 +3,35 @@ if (require('electron-squirrel-startup')) {
 }
 
 const { app, BrowserWindow, shell, ipcMain } = require('electron');
-const { createWindow, updateGlobalShortcuts } = require('./utils/window');
-const { setupGeminiIpcHandlers, stopMacOSAudioCapture, sendToRenderer } = require('./utils/gemini');
+const { createWindow, updateGlobalShortcuts, setupWindowIpcHandlers } = require('./utils/window');
+const { setupAssistantIpcHandlers, stopMacOSAudioCapture, closeActiveSession, sendToRenderer } = require('./utils/assistant');
+const { stopOpencodeServer } = require('./utils/opencode');
 const storage = require('./storage');
 
-const geminiSessionRef = { current: null };
 let mainWindow = null;
+let isQuitting = false;
+
+function endSession() {
+    closeActiveSession().catch(error => console.error('Error closing session:', error));
+}
 
 function createMainWindow() {
-    mainWindow = createWindow(sendToRenderer, geminiSessionRef);
+    mainWindow = createWindow(sendToRenderer, endSession);
+    mainWindow.on('closed', () => {
+        mainWindow = null;
+        // On macOS the app keeps running without a window, so the live session must end with it
+        endSession();
+    });
     return mainWindow;
+}
+
+// Only web and mail links leave the app; other schemes could open local files or other programs
+function isSafeExternalUrl(url) {
+    try {
+        return ['https:', 'http:', 'mailto:'].includes(new URL(url).protocol);
+    } catch {
+        return false;
+    }
 }
 
 app.whenReady().then(async () => {
@@ -26,7 +45,8 @@ app.whenReady().then(async () => {
     }
 
     createMainWindow();
-    setupGeminiIpcHandlers(geminiSessionRef);
+    setupWindowIpcHandlers(() => mainWindow);
+    setupAssistantIpcHandlers();
     setupStorageIpcHandlers();
     setupGeneralIpcHandlers();
 });
@@ -38,14 +58,31 @@ app.on('window-all-closed', () => {
     }
 });
 
-app.on('before-quit', () => {
+// Quitting waits a moment so the session's conversation is removed from OpenCode and its server stopped
+app.on('before-quit', event => {
     stopMacOSAudioCapture();
-    require('./utils/localai').closeLocalSession();
+    if (isQuitting) return;
+
+    isQuitting = true;
+    event.preventDefault();
+    require('./utils/localai')
+        .shutdown()
+        .catch(error => console.error('Error shutting down the session:', error))
+        .finally(() => {
+            stopOpencodeServer();
+            app.quit();
+        });
 });
 
+// Dock icon clicked: recreate a closed window, or bring back a hidden or minimised one
 app.on('activate', () => {
+    if (!app.isReady()) return;
+
     if (BrowserWindow.getAllWindows().length === 0) {
         createMainWindow();
+    } else if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
     }
 });
 
@@ -76,64 +113,6 @@ function setupStorageIpcHandlers() {
             return { success: true };
         } catch (error) {
             console.error('Error updating config:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    // ============ CREDENTIALS ============
-    ipcMain.handle('storage:get-credentials', async () => {
-        try {
-            return { success: true, data: storage.getCredentials() };
-        } catch (error) {
-            console.error('Error getting credentials:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('storage:set-credentials', async (event, credentials) => {
-        try {
-            storage.setCredentials(credentials);
-            return { success: true };
-        } catch (error) {
-            console.error('Error setting credentials:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('storage:get-api-key', async () => {
-        try {
-            return { success: true, data: storage.getApiKey() };
-        } catch (error) {
-            console.error('Error getting API key:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('storage:set-api-key', async (event, apiKey) => {
-        try {
-            storage.setApiKey(apiKey);
-            return { success: true };
-        } catch (error) {
-            console.error('Error setting API key:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('storage:get-groq-api-key', async () => {
-        try {
-            return { success: true, data: storage.getGroqApiKey() };
-        } catch (error) {
-            console.error('Error getting Groq API key:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('storage:set-groq-api-key', async (event, groqApiKey) => {
-        try {
-            storage.setGroqApiKey(groqApiKey);
-            return { success: true };
-        } catch (error) {
-            console.error('Error setting Groq API key:', error);
             return { success: false, error: error.message };
         }
     });
@@ -237,16 +216,6 @@ function setupStorageIpcHandlers() {
         }
     });
 
-    // ============ LIMITS ============
-    ipcMain.handle('storage:get-today-limits', async () => {
-        try {
-            return { success: true, data: storage.getTodayLimits() };
-        } catch (error) {
-            console.error('Error getting today limits:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
     // ============ CLEAR ALL ============
     ipcMain.handle('storage:clear-all', async () => {
         try {
@@ -276,6 +245,9 @@ function setupGeneralIpcHandlers() {
     });
 
     ipcMain.handle('open-external', async (event, url) => {
+        if (typeof url !== 'string' || !isSafeExternalUrl(url)) {
+            return { success: false, error: 'Only web links can be opened' };
+        }
         try {
             await shell.openExternal(url);
             return { success: true };
@@ -286,10 +258,10 @@ function setupGeneralIpcHandlers() {
     });
 
     ipcMain.on('update-keybinds', (event, newKeybinds) => {
-        if (mainWindow) {
+        if (mainWindow && newKeybinds && typeof newKeybinds === 'object') {
             // Also save to storage
             storage.setKeybinds(newKeybinds);
-            updateGlobalShortcuts(newKeybinds, mainWindow, sendToRenderer, geminiSessionRef);
+            updateGlobalShortcuts(newKeybinds, mainWindow, sendToRenderer, endSession);
         }
     });
 

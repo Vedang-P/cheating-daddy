@@ -250,6 +250,37 @@ export class CheatingDaddyApp extends LitElement {
             background: var(--bg-app);
         }
 
+        .capture-problems {
+            display: flex;
+            flex-direction: column;
+            gap: var(--space-xs);
+            padding: var(--space-sm) var(--space-md);
+            background: rgba(212, 160, 23, 0.12);
+            border-bottom: 1px solid rgba(212, 160, 23, 0.4);
+            font-size: var(--font-size-xs);
+            line-height: var(--line-height);
+            color: var(--text-primary);
+        }
+
+        .capture-problem {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: var(--space-sm);
+        }
+
+        .capture-problem span {
+            user-select: text;
+            cursor: text;
+        }
+
+        .capture-problem button {
+            background: none;
+            border: none;
+            color: var(--text-muted);
+            cursor: pointer;
+        }
+
         /* Live mode top bar */
         .live-bar {
             position: relative;
@@ -374,10 +405,8 @@ export class CheatingDaddyApp extends LitElement {
         isRecording: { type: Boolean },
         sessionActive: { type: Boolean },
         selectedProfile: { type: String },
-        selectedLanguage: { type: String },
         responses: { type: Array },
         currentResponseIndex: { type: Number },
-        selectedScreenshotInterval: { type: String },
         selectedImageQuality: { type: String },
         layoutMode: { type: String },
         _viewInstances: { type: Object, state: true },
@@ -385,9 +414,11 @@ export class CheatingDaddyApp extends LitElement {
         _awaitingNewResponse: { state: true },
         shouldAnimateResponse: { type: Boolean },
         _storageLoaded: { state: true },
-        _updateAvailable: { state: true },
         _whisperDownloading: { state: true },
         _localAiDownloadProgress: { state: true },
+        _starting: { state: true },
+        _startError: { state: true },
+        _captureProblems: { state: true },
     };
 
     constructor() {
@@ -398,8 +429,6 @@ export class CheatingDaddyApp extends LitElement {
         this.isRecording = false;
         this.sessionActive = false;
         this.selectedProfile = 'interview';
-        this.selectedLanguage = 'en-US';
-        this.selectedScreenshotInterval = '5';
         this.selectedImageQuality = 'medium';
         this.layoutMode = 'normal';
         this.responses = [];
@@ -411,35 +440,24 @@ export class CheatingDaddyApp extends LitElement {
         this.shouldAnimateResponse = false;
         this._storageLoaded = false;
         this._timerInterval = null;
-        this._updateAvailable = false;
         this._whisperDownloading = false;
         this._localAiDownloadProgress = { active: false, label: '', percentage: null };
+        this._starting = false;
+        this._startError = '';
+        this._captureProblems = {};
         this._localVersion = '';
 
         this._loadFromStorage();
-        this._checkForUpdates();
+        this._loadVersion();
     }
 
-    async _checkForUpdates() {
+    // This build is maintained separately from the original project, so it does not check that project for updates
+    async _loadVersion() {
         try {
             this._localVersion = await cheatingDaddy.getVersion();
             this.requestUpdate();
-
-            const res = await fetch('https://raw.githubusercontent.com/sohzm/cheating-daddy/refs/heads/master/package.json');
-            if (!res.ok) return;
-            const remote = await res.json();
-            const remoteVersion = remote.version;
-
-            const toNum = v => v.split('.').map(Number);
-            const [rMaj, rMin, rPatch] = toNum(remoteVersion);
-            const [lMaj, lMin, lPatch] = toNum(this._localVersion);
-
-            if (rMaj > lMaj || (rMaj === lMaj && rMin > lMin) || (rMaj === lMaj && rMin === lMin && rPatch > lPatch)) {
-                this._updateAvailable = true;
-                this.requestUpdate();
-            }
         } catch (e) {
-            // silently ignore
+            // The version label is cosmetic
         }
     }
 
@@ -449,8 +467,6 @@ export class CheatingDaddyApp extends LitElement {
 
             this.currentView = config.onboarded ? 'main' : 'onboarding';
             this.selectedProfile = prefs.selectedProfile || 'interview';
-            this.selectedLanguage = prefs.selectedLanguage || 'en-US';
-            this.selectedScreenshotInterval = prefs.selectedScreenshotInterval || '5';
             this.selectedImageQuality = prefs.selectedImageQuality || 'medium';
             this.layoutMode = config.layout || 'normal';
 
@@ -481,7 +497,16 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.on('local-ai-download-progress', (_, progress) => {
                 this._localAiDownloadProgress = progress;
             });
+            ipcRenderer.on('session-start-error', (_, message) => {
+                this._startError = message;
+            });
+            ipcRenderer.on('capture-problem', (_, { source, message }) => this.setCaptureProblem(source, message));
+            ipcRenderer.on('capture-problem-cleared', (_, { source }) => this.setCaptureProblem(source, ''));
         }
+    }
+
+    setCaptureProblem(source, message) {
+        this._captureProblems = { ...this._captureProblems, [source]: message };
     }
 
     disconnectedCallback() {
@@ -496,6 +521,9 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.removeAllListeners('reconnect-failed');
             ipcRenderer.removeAllListeners('whisper-downloading');
             ipcRenderer.removeAllListeners('local-ai-download-progress');
+            ipcRenderer.removeAllListeners('session-start-error');
+            ipcRenderer.removeAllListeners('capture-problem');
+            ipcRenderer.removeAllListeners('capture-problem-cleared');
         }
     }
 
@@ -596,50 +624,32 @@ export class CheatingDaddyApp extends LitElement {
     // ── Session start ──
 
     async handleStart() {
-        const prefs = await cheatingDaddy.storage.getPreferences();
-        const providerMode = prefs.providerMode === 'cloud' ? 'byok' : prefs.providerMode || 'byok';
+        // The button and Cmd+Enter can both fire while a session is still starting
+        if (this._starting) return;
+        this._starting = true;
+        this._startError = '';
+        this._captureProblems = {};
 
-        if (providerMode === 'cloud') {
-            const creds = await cheatingDaddy.storage.getCredentials();
-            if (!creds.cloudToken || creds.cloudToken.trim() === '') {
-                const mainView = this.shadowRoot.querySelector('main-view');
-                if (mainView && mainView.triggerApiKeyError) {
-                    mainView.triggerApiKeyError();
-                }
-                return;
-            }
-
-            const success = await cheatingDaddy.initializeCloud(this.selectedProfile);
-            if (!success) {
-                const mainView = this.shadowRoot.querySelector('main-view');
-                if (mainView && mainView.triggerApiKeyError) {
-                    mainView.triggerApiKeyError();
-                }
-                return;
-            }
-        } else if (providerMode === 'local') {
-            const success = await cheatingDaddy.initializeLocal(this.selectedProfile);
-            if (!success) {
-                const mainView = this.shadowRoot.querySelector('main-view');
-                if (mainView && mainView.triggerApiKeyError) {
-                    mainView.triggerApiKeyError();
-                }
-                return;
-            }
-        } else {
-            const apiKey = await cheatingDaddy.storage.getApiKey();
-            if (!apiKey || apiKey === '') {
-                const mainView = this.shadowRoot.querySelector('main-view');
-                if (mainView && mainView.triggerApiKeyError) {
-                    mainView.triggerApiKeyError();
-                }
-                return;
-            }
-
-            await cheatingDaddy.initializeGemini(this.selectedProfile, this.selectedLanguage);
+        try {
+            await this._startSession();
+        } finally {
+            this._starting = false;
         }
+    }
 
-        cheatingDaddy.startCapture(this.selectedScreenshotInterval, this.selectedImageQuality);
+    async _startSession() {
+        const prefs = await cheatingDaddy.storage.getPreferences();
+
+        // The reason for a failure arrives as 'session-start-error' and is shown on the main view
+        const initializers = {
+            local: () => cheatingDaddy.initializeLocal(this.selectedProfile),
+            claude: () => cheatingDaddy.initializeClaude(this.selectedProfile),
+            opencode: () => cheatingDaddy.initializeOpencode(this.selectedProfile),
+        };
+        const started = await (initializers[prefs.providerMode] || initializers.opencode)();
+        if (!started) return;
+
+        cheatingDaddy.startCapture(this.selectedImageQuality);
         this.responses = [];
         this.currentResponseIndex = -1;
         this.startTime = Date.now();
@@ -652,35 +662,11 @@ export class CheatingDaddyApp extends LitElement {
         await cheatingDaddy.cancelLocalInitialization();
     }
 
-    async handleAPIKeyHelp() {
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            await ipcRenderer.invoke('open-external', 'https://cheatingdaddy.com/help/api-key');
-        }
-    }
-
-    async handleGroqAPIKeyHelp() {
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            await ipcRenderer.invoke('open-external', 'https://console.groq.com/keys');
-        }
-    }
-
     // ── Settings handlers ──
 
     async handleProfileChange(profile) {
         this.selectedProfile = profile;
         await cheatingDaddy.storage.updatePreference('selectedProfile', profile);
-    }
-
-    async handleLanguageChange(language) {
-        this.selectedLanguage = language;
-        await cheatingDaddy.storage.updatePreference('selectedLanguage', language);
-    }
-
-    async handleScreenshotIntervalChange(interval) {
-        this.selectedScreenshotInterval = interval;
-        await cheatingDaddy.storage.updatePreference('selectedScreenshotInterval', interval);
     }
 
     async handleImageQualityChange(quality) {
@@ -755,6 +741,11 @@ export class CheatingDaddyApp extends LitElement {
                         .whisperDownloading=${this._whisperDownloading}
                         .downloadProgress=${this._localAiDownloadProgress}
                         .onCancelDownload=${() => this.handleCancelLocalDownload()}
+                        .isInitializing=${this._starting}
+                        .startError=${this._startError}
+                        .onClearStartError=${() => {
+                            this._startError = '';
+                        }}
                     ></main-view>
                 `;
 
@@ -770,13 +761,9 @@ export class CheatingDaddyApp extends LitElement {
                 return html`
                     <customize-view
                         .selectedProfile=${this.selectedProfile}
-                        .selectedLanguage=${this.selectedLanguage}
-                        .selectedScreenshotInterval=${this.selectedScreenshotInterval}
                         .selectedImageQuality=${this.selectedImageQuality}
                         .layoutMode=${this.layoutMode}
                         .onProfileChange=${p => this.handleProfileChange(p)}
-                        .onLanguageChange=${l => this.handleLanguageChange(l)}
-                        .onScreenshotIntervalChange=${i => this.handleScreenshotIntervalChange(i)}
                         .onImageQualityChange=${q => this.handleImageQualityChange(q)}
                         .onLayoutModeChange=${lm => this.handleLayoutModeChange(lm)}
                     ></customize-view>
@@ -906,25 +893,7 @@ export class CheatingDaddyApp extends LitElement {
                     )}
                 </nav>
                 <div class="sidebar-footer">
-                    ${
-                        this._updateAvailable
-                            ? html`
-                                  <button class="update-btn" @click=${() => this.handleExternalLinkClick('https://cheatingdaddy.com/download')}>
-                                      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                                          <path
-                                              fill="none"
-                                              stroke="currentColor"
-                                              stroke-linecap="round"
-                                              stroke-linejoin="round"
-                                              stroke-width="2"
-                                              d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2M7 11l5 5l5-5m-5-7v12"
-                                          />
-                                      </svg>
-                                      Update available
-                                  </button>
-                              `
-                            : html` <div class="version-text">v${this._localVersion}</div> `
-                    }
+                    <div class="version-text">v${this._localVersion}</div>
                 </div>
             </div>
         `;
@@ -966,6 +935,24 @@ export class CheatingDaddyApp extends LitElement {
         `;
     }
 
+    renderCaptureProblems() {
+        const problems = Object.entries(this._captureProblems).filter(([, message]) => message);
+        if (!this._isLiveMode() || problems.length === 0) return '';
+
+        return html`
+            <div class="capture-problems" role="alert">
+                ${problems.map(
+                    ([source, message]) => html`
+                        <div class="capture-problem">
+                            <span>${message}</span>
+                            <button @click=${() => this.setCaptureProblem(source, '')} title="Dismiss">✕</button>
+                        </div>
+                    `
+                )}
+            </div>
+        `;
+    }
+
     render() {
         // Onboarding is fullscreen, no sidebar
         if (this.currentView === 'onboarding') {
@@ -986,7 +973,7 @@ export class CheatingDaddyApp extends LitElement {
                 </div>
                 ${this.renderSidebar()}
                 <div class="content">
-                    ${isLive ? this.renderLiveBar() : ''}
+                    ${isLive ? this.renderLiveBar() : ''} ${this.renderCaptureProblems()}
                     <div class="content-inner ${isLive ? 'live' : ''}">${this.renderCurrentView()}</div>
                 </div>
             </div>

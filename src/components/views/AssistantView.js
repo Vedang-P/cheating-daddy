@@ -1,5 +1,193 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
 
+// Answers are shown as HTML, by design: markdown plus any HTML the model writes (formatting, tables,
+// colours, layout). This window can run Node code and the model reads screen content, so the few parts of
+// HTML that can run code or reach the network are removed first: scripts, event handlers, frames, forms,
+// non-web links and remote images. The page's content security policy blocks inline scripts as well.
+const ALLOWED_TAGS = new Set([
+    'P',
+    'BR',
+    'HR',
+    'H1',
+    'H2',
+    'H3',
+    'H4',
+    'H5',
+    'H6',
+    'STRONG',
+    'B',
+    'EM',
+    'I',
+    'U',
+    'S',
+    'STRIKE',
+    'DEL',
+    'INS',
+    'MARK',
+    'SMALL',
+    'BIG',
+    'SUB',
+    'SUP',
+    'CODE',
+    'PRE',
+    'KBD',
+    'SAMP',
+    'VAR',
+    'TT',
+    'Q',
+    'CITE',
+    'ABBR',
+    'DFN',
+    'TIME',
+    'BLOCKQUOTE',
+    'UL',
+    'OL',
+    'LI',
+    'DL',
+    'DT',
+    'DD',
+    'TABLE',
+    'THEAD',
+    'TBODY',
+    'TFOOT',
+    'TR',
+    'TH',
+    'TD',
+    'CAPTION',
+    'COLGROUP',
+    'COL',
+    'A',
+    'SPAN',
+    'DIV',
+    'FONT',
+    'CENTER',
+    'SECTION',
+    'ARTICLE',
+    'HEADER',
+    'FOOTER',
+    'ASIDE',
+    'NAV',
+    'MAIN',
+    'FIGURE',
+    'FIGCAPTION',
+    'DETAILS',
+    'SUMMARY',
+    'WBR',
+    'BDI',
+    'BDO',
+    'RUBY',
+    'RT',
+    'RP',
+    'IMG',
+]);
+// Elements removed together with their content
+const DROPPED_TAGS = new Set([
+    'SCRIPT',
+    'STYLE',
+    'IFRAME',
+    'FRAME',
+    'FRAMESET',
+    'OBJECT',
+    'EMBED',
+    'APPLET',
+    'TEMPLATE',
+    'NOSCRIPT',
+    'SVG',
+    'MATH',
+    'TITLE',
+    'TEXTAREA',
+    'SELECT',
+    'BUTTON',
+    'INPUT',
+    'FORM',
+    'LINK',
+    'META',
+    'BASE',
+    'VIDEO',
+    'AUDIO',
+    'SOURCE',
+    'TRACK',
+    'PICTURE',
+    'CANVAS',
+    'PORTAL',
+]);
+const GLOBAL_ATTRIBUTES = ['style', 'class', 'title', 'lang', 'dir', 'align', 'width', 'height'];
+const TAG_ATTRIBUTES = {
+    A: ['href'],
+    IMG: ['src', 'alt'],
+    OL: ['start', 'type', 'reversed'],
+    TH: ['colspan', 'rowspan', 'scope'],
+    TD: ['colspan', 'rowspan'],
+    COL: ['span'],
+    COLGROUP: ['span'],
+    FONT: ['color', 'face', 'size'],
+    DETAILS: ['open'],
+    TIME: ['datetime'],
+};
+// Event handler attributes are stripped from opening tags before the text is parsed, so the parser never
+// even creates them; the element pass below removes anything this misses. Text outside tags is untouched.
+const OPENING_TAG_PATTERN = /<[a-z][^>]*>/gi;
+const EVENT_HANDLER_PATTERN = /\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi;
+
+function stripEventHandlers(html) {
+    return html.replace(OPENING_TAG_PATTERN, tag => tag.replace(EVENT_HANDLER_PATTERN, ''));
+}
+
+function escapeHtml(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function isSafeImageSource(src) {
+    // Pictures embedded in the answer itself; a remote address could carry the conversation to another site
+    return /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(src.trim());
+}
+
+function sanitizeAnswerHtml(html) {
+    const doc = new DOMParser().parseFromString(`<!doctype html><body>${stripEventHandlers(html)}</body>`, 'text/html');
+
+    const clean = parent => {
+        for (const node of Array.from(parent.childNodes)) {
+            if (node.nodeType === Node.TEXT_NODE) continue;
+            if (node.nodeType !== Node.ELEMENT_NODE) {
+                node.remove();
+                continue;
+            }
+
+            const tag = node.tagName.toUpperCase();
+            if (DROPPED_TAGS.has(tag)) {
+                node.remove();
+                continue;
+            }
+            clean(node);
+            if (!ALLOWED_TAGS.has(tag)) {
+                // Unknown wrappers keep their (already cleaned) text
+                node.replaceWith(...node.childNodes);
+                continue;
+            }
+
+            const allowed = TAG_ATTRIBUTES[tag] || [];
+            for (const attribute of Array.from(node.attributes)) {
+                if (!GLOBAL_ATTRIBUTES.includes(attribute.name) && !allowed.includes(attribute.name)) node.removeAttribute(attribute.name);
+            }
+            if (tag === 'A' && !/^(https?:|mailto:|#)/i.test((node.getAttribute('href') || '').trim())) {
+                node.removeAttribute('href');
+            }
+            if (tag === 'IMG' && !isSafeImageSource(node.getAttribute('src') || '')) {
+                // Keep what the picture was, as text
+                node.replaceWith(doc.createTextNode(node.getAttribute('alt') || ''));
+                continue;
+            }
+            // Styles may format the answer but not load anything
+            if (/url\s*\(|expression\s*\(|@import/i.test(node.getAttribute('style') || '')) {
+                node.removeAttribute('style');
+            }
+        }
+    };
+
+    clean(doc.body);
+    return doc.body.innerHTML;
+}
+
 export class AssistantView extends LitElement {
     static styles = css`
         :host {
@@ -37,10 +225,6 @@ export class AssistantView extends LitElement {
             cursor: pointer;
         }
 
-        .response-container [data-word] {
-            display: inline-block;
-        }
-
         /* ── Markdown ── */
 
         .response-container h1,
@@ -54,12 +238,22 @@ export class AssistantView extends LitElement {
             font-weight: var(--font-weight-semibold);
         }
 
-        .response-container h1 { font-size: 1.5em; }
-        .response-container h2 { font-size: 1.3em; }
-        .response-container h3 { font-size: 1.15em; }
-        .response-container h4 { font-size: 1.05em; }
+        .response-container h1 {
+            font-size: 1.5em;
+        }
+        .response-container h2 {
+            font-size: 1.3em;
+        }
+        .response-container h3 {
+            font-size: 1.15em;
+        }
+        .response-container h4 {
+            font-size: 1.05em;
+        }
         .response-container h5,
-        .response-container h6 { font-size: 1em; }
+        .response-container h6 {
+            font-size: 1em;
+        }
 
         .response-container p {
             margin: 0.6em 0;
@@ -263,7 +457,9 @@ export class AssistantView extends LitElement {
             display: flex;
             align-items: center;
             gap: 4px;
-            transition: border-color 0.4s ease, background var(--transition);
+            transition:
+                border-color 0.4s ease,
+                background var(--transition);
             flex-shrink: 0;
             overflow: hidden;
         }
@@ -338,50 +534,19 @@ export class AssistantView extends LitElement {
     }
 
     renderMarkdown(content) {
+        let rendered = escapeHtml(content);
         if (typeof window !== 'undefined' && window.marked) {
             try {
                 window.marked.setOptions({
                     breaks: true,
                     gfm: true,
-                    sanitize: false,
                 });
-                let rendered = window.marked.parse(content);
-                rendered = this.wrapWordsInSpans(rendered);
-                return rendered;
+                rendered = window.marked.parse(content);
             } catch (error) {
                 console.warn('Error parsing markdown:', error);
-                return content;
             }
         }
-        return content;
-    }
-
-    wrapWordsInSpans(html) {
-        const parser = new DOMParser();
-        const doc = parser.parseFromString(html, 'text/html');
-        const tagsToSkip = ['PRE'];
-
-        function wrap(node) {
-            if (node.nodeType === Node.TEXT_NODE && node.textContent.trim() && !tagsToSkip.includes(node.parentNode.tagName)) {
-                const words = node.textContent.split(/(\s+)/);
-                const frag = document.createDocumentFragment();
-                words.forEach(word => {
-                    if (word.trim()) {
-                        const span = document.createElement('span');
-                        span.setAttribute('data-word', '');
-                        span.textContent = word;
-                        frag.appendChild(span);
-                    } else {
-                        frag.appendChild(document.createTextNode(word));
-                    }
-                });
-                node.parentNode.replaceChild(frag, node);
-            } else if (node.nodeType === Node.ELEMENT_NODE && !tagsToSkip.includes(node.tagName)) {
-                Array.from(node.childNodes).forEach(wrap);
-            }
-        }
-        Array.from(doc.body.childNodes).forEach(wrap);
-        return doc.body.innerHTML;
+        return sanitizeAnswerHtml(rendered);
     }
 
     navigateToPreviousResponse() {
@@ -506,7 +671,7 @@ export class AssistantView extends LitElement {
         const perimeter = 2 * straightLen + 2 * arcLen;
 
         // Given a distance along the perimeter, return {x, y, nx, ny} (position + inward normal)
-        const pointOnPerimeter = (d) => {
+        const pointOnPerimeter = d => {
             d = ((d % perimeter) + perimeter) % perimeter;
             // Top straight: left to right
             if (d < straightLen) {
@@ -545,7 +710,7 @@ export class AssistantView extends LitElement {
             seeds.push({ pos: Math.random(), drift: Math.random(), depthSeed: Math.random() });
         }
 
-        const draw = (now) => {
+        const draw = now => {
             const elapsed = (now - startTime) / 1000;
             const fade = Math.min(1, elapsed / FADE_IN);
 
@@ -629,6 +794,17 @@ export class AssistantView extends LitElement {
     firstUpdated() {
         super.firstUpdated();
         this.updateResponseContent();
+
+        // Links in answers open in the web browser; following one inside this window would replace the app
+        this.shadowRoot.querySelector('#responseContainer')?.addEventListener('click', event => {
+            const link = event.target.closest?.('a');
+            if (!link) return;
+            event.preventDefault();
+            const href = link.getAttribute('href');
+            if (href && window.require) {
+                window.require('electron').ipcRenderer.invoke('open-external', href);
+            }
+        });
     }
 
     updated(changedProperties) {
@@ -670,36 +846,60 @@ export class AssistantView extends LitElement {
         return html`
             <div class="response-container" id="responseContainer"></div>
 
-            ${hasMultipleResponses ? html`
-                <div class="response-nav">
-                    <button class="nav-btn" @click=${this.navigateToPreviousResponse} ?disabled=${this.currentResponseIndex <= 0} title="Previous response">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path fill-rule="evenodd" d="M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z" clip-rule="evenodd" />
-                        </svg>
-                    </button>
-                    <span class="response-counter">${this.currentResponseIndex + 1} of ${this.responses.length}</span>
-                    <button class="nav-btn" @click=${this.navigateToNextResponse} ?disabled=${this.currentResponseIndex >= this.responses.length - 1} title="Next response">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path fill-rule="evenodd" d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd" />
-                        </svg>
-                    </button>
-                </div>
-            ` : ''}
+            ${
+                hasMultipleResponses
+                    ? html`
+                          <div class="response-nav">
+                              <button
+                                  class="nav-btn"
+                                  @click=${this.navigateToPreviousResponse}
+                                  ?disabled=${this.currentResponseIndex <= 0}
+                                  title="Previous response"
+                              >
+                                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+                                      <path
+                                          fill-rule="evenodd"
+                                          d="M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z"
+                                          clip-rule="evenodd"
+                                      />
+                                  </svg>
+                              </button>
+                              <span class="response-counter">${this.currentResponseIndex + 1} of ${this.responses.length}</span>
+                              <button
+                                  class="nav-btn"
+                                  @click=${this.navigateToNextResponse}
+                                  ?disabled=${this.currentResponseIndex >= this.responses.length - 1}
+                                  title="Next response"
+                              >
+                                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+                                      <path
+                                          fill-rule="evenodd"
+                                          d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"
+                                          clip-rule="evenodd"
+                                      />
+                                  </svg>
+                              </button>
+                          </div>
+                      `
+                    : ''
+            }
 
             <div class="input-bar">
                 <div class="input-bar-inner">
-                    <input
-                        type="text"
-                        id="textInput"
-                        placeholder="Type a message..."
-                        @keydown=${this.handleTextKeydown}
-                    />
+                    <input type="text" id="textInput" placeholder="Type a message..." @keydown=${this.handleTextKeydown} />
                 </div>
                 <button class="analyze-btn ${this.isAnalyzing ? 'analyzing' : ''}" @click=${this.handleScreenAnswer}>
                     <canvas class="analyze-canvas"></canvas>
                     <span class="analyze-btn-content">
                         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24">
-                            <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 3v7h6l-8 11v-7H5z" />
+                            <path
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                stroke-width="2"
+                                d="M13 3v7h6l-8 11v-7H5z"
+                            />
                         </svg>
                         Analyze Screen
                     </span>

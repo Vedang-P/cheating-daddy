@@ -53,9 +53,20 @@ Follow these guidelines when working on UI code:
 
 ## Tests
 
-No automated tests yet. When a suite is added, run `npm test` before each
-commit. Until then, at minimum ensure `npm install` and `npm start` work after
-merging upstream changes.
+`npm test` runs the unit tests in `test/` with Node's built-in test runner; run
+it before each commit. `npm run smoke:opencode` and `npm run smoke:claude` make
+real requests to check each answer service outside the app. After merging
+upstream changes, also make sure `npm install` and `npm start` work.
+
+## Answer providers
+
+Gemini was removed. Answers come from OpenCode (`src/utils/opencode.js`, which
+runs the user's own `opencode serve` with every tool off), Claude through
+Claude Code and the owner's own subscription (`src/utils/claude.js`, using
+`@anthropic-ai/claude-agent-sdk`: no tools, no settings or hooks, and no
+inherited `ANTHROPIC_*`/`CLAUDE*` variables; personal use only under
+Anthropic's terms) or a local llama.cpp model. `src/utils/localai.js` runs
+Whisper for speech and routes questions to whichever is active.
 
 ## Merging upstream PRs
 

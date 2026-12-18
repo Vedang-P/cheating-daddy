@@ -1,7 +1,8 @@
 <!doctype html>
 <html>
     <head>
-        <meta http-equiv="content-security-policy" content="script-src 'self' 'unsafe-inline'" />
+        <!-- No inline scripts or event handlers can run: answers are shown as HTML, and this window can use Node -->
+        <meta http-equiv="content-security-policy" content="script-src 'self'; object-src 'none'; base-uri 'none'" />
         <title>Screen and Audio Capture</title>
         <style>
             :root {
@@ -191,7 +192,6 @@
         <script type="module" src="components/app/CheatingDaddyApp.js"></script>
 
         <cheating-daddy-app id="cheatingDaddy"></cheating-daddy-app>
-        <script src="script.js"></script>
         <script src="utils/renderer.js"></script>
     </body>
 </html>

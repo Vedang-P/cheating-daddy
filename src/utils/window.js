@@ -7,9 +7,13 @@ let mouseEventsIgnored = false;
 const DEFAULT_MAIN_WINDOW_SIZE = { width: 1100, height: 800 };
 const MIN_WINDOW_SIZE = { width: 700, height: 320 };
 
-function createWindow(sendToRenderer, geminiSessionRef) {
+// endSession stops whatever session is running; the emergency erase shortcut calls it
+function createWindow(sendToRenderer, endSession) {
     let windowWidth = DEFAULT_MAIN_WINDOW_SIZE.width;
     let windowHeight = DEFAULT_MAIN_WINDOW_SIZE.height;
+
+    // A new window always starts with mouse events enabled
+    mouseEventsIgnored = false;
 
     const mainWindow = new BrowserWindow({
         width: windowWidth,
@@ -35,9 +39,15 @@ function createWindow(sendToRenderer, geminiSessionRef) {
     const { session, desktopCapturer } = require('electron');
     session.defaultSession.setDisplayMediaRequestHandler(
         (request, callback) => {
-            desktopCapturer.getSources({ types: ['screen'] }).then(sources => {
-                callback({ video: sources[0], audio: 'loopback' });
-            });
+            // The callback must run even when capture is refused, otherwise getDisplayMedia never settles.
+            // Passing null rejects the request.
+            desktopCapturer.getSources({ types: ['screen'] }).then(
+                sources => callback(sources.length ? { video: sources[0], audio: 'loopback' } : null),
+                error => {
+                    console.error('Could not list screens for capture:', error);
+                    callback(null);
+                }
+            );
         },
         { useSystemPicker: true }
     );
@@ -66,11 +76,17 @@ function createWindow(sendToRenderer, geminiSessionRef) {
         }
     }
 
+    // The window only ever shows the app: links never load inside it, and it opens no other windows
+    mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    mainWindow.webContents.on('will-navigate', event => event.preventDefault());
+
     mainWindow.loadFile(path.join(__dirname, '../index.html'));
 
     // After window is created, initialize keybinds
     mainWindow.webContents.once('dom-ready', () => {
         setTimeout(() => {
+            if (mainWindow.isDestroyed()) return;
+
             const defaultKeybinds = getDefaultKeybinds();
             let keybinds = defaultKeybinds;
 
@@ -80,11 +96,13 @@ function createWindow(sendToRenderer, geminiSessionRef) {
                 keybinds = { ...defaultKeybinds, ...savedKeybinds };
             }
 
-            updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessionRef);
+            updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, endSession);
         }, 150);
     });
 
-    setupWindowIpcHandlers(mainWindow, sendToRenderer, geminiSessionRef);
+    // The shortcuts act on this window. On macOS the app outlives it, so release them with it;
+    // the next window registers them again.
+    mainWindow.on('closed', () => globalShortcut.unregisterAll());
 
     return mainWindow;
 }
@@ -107,7 +125,7 @@ function getDefaultKeybinds() {
     };
 }
 
-function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessionRef) {
+function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, endSession) {
     console.log('Updating global shortcuts with:', keybinds);
 
     // Unregister all existing shortcuts
@@ -271,12 +289,7 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessi
                 console.log('Emergency Erase triggered!');
                 if (mainWindow && !mainWindow.isDestroyed()) {
                     mainWindow.hide();
-
-                    if (geminiSessionRef.current) {
-                        geminiSessionRef.current.close();
-                        geminiSessionRef.current = null;
-                    }
-
+                    endSession?.();
                     sendToRenderer('clear-sensitive-data');
 
                     setTimeout(() => {
@@ -292,9 +305,12 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessi
     }
 }
 
-function setupWindowIpcHandlers(mainWindow, sendToRenderer, geminiSessionRef) {
+// Registered once per app run. ipcMain.handle throws on a second registration, and the window
+// can be recreated, so the handlers look the current window up each time.
+function setupWindowIpcHandlers(getWindow) {
     ipcMain.on('view-changed', (event, view) => {
-        if (!mainWindow.isDestroyed()) {
+        const mainWindow = getWindow();
+        if (mainWindow && !mainWindow.isDestroyed()) {
             const isLiveMode = view === 'assistant';
 
             if (process.platform !== 'win32') {
@@ -309,20 +325,16 @@ function setupWindowIpcHandlers(mainWindow, sendToRenderer, geminiSessionRef) {
     });
 
     ipcMain.handle('window-minimize', () => {
-        if (!mainWindow.isDestroyed()) {
+        const mainWindow = getWindow();
+        if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.minimize();
-        }
-    });
-
-    ipcMain.on('update-keybinds', (event, newKeybinds) => {
-        if (!mainWindow.isDestroyed()) {
-            updateGlobalShortcuts(newKeybinds, mainWindow, sendToRenderer, geminiSessionRef);
         }
     });
 
     ipcMain.handle('toggle-window-visibility', async event => {
         try {
-            if (mainWindow.isDestroyed()) {
+            const mainWindow = getWindow();
+            if (!mainWindow || mainWindow.isDestroyed()) {
                 return { success: false, error: 'Window has been destroyed' };
             }
 

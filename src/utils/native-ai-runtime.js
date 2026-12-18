@@ -337,6 +337,11 @@ function startNativeServer({ executablePath, arguments: serverArguments, name, e
     });
 
     attachProcessLogging(childProcess, name);
+    // Without a listener, a failure to launch would crash the main process
+    childProcess.on('error', error => {
+        childProcess.launchError = error;
+        console.error(`[${name}] could not start:`, error.message);
+    });
     return childProcess;
 }
 
@@ -344,8 +349,11 @@ async function waitForServer(url, childProcess, timeoutMs) {
     const startedAt = Date.now();
 
     while (Date.now() - startedAt < timeoutMs) {
-        if (childProcess.exitCode !== null) {
-            throw new Error(`Native server exited with code ${childProcess.exitCode}`);
+        if (childProcess.launchError) {
+            throw new Error(`Native server could not start: ${childProcess.launchError.message}`);
+        }
+        if (childProcess.exitCode !== null || childProcess.signalCode !== null) {
+            throw new Error(`Native server exited with ${childProcess.signalCode || `code ${childProcess.exitCode}`}`);
         }
 
         try {

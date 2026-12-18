@@ -1,7 +1,10 @@
 const fs = require('fs');
 const path = require('path');
 const { getSystemPrompt } = require('./prompts');
-const { sendToRenderer, initializeNewSession, saveConversationTurn } = require('./gemini');
+const { sendToRenderer, initializeNewSession, saveConversationTurn, saveScreenAnalysis } = require('./assistant');
+const { getOpencodeServer, pickVariant } = require('./opencode');
+const claudeCode = require('./claude');
+const { getConfigDir } = require('../storage');
 const {
     ensureNativeBinary,
     ensureLlamaModel,
@@ -21,13 +24,25 @@ let whisperBaseUrl = null;
 let localConversationHistory = [];
 let currentSystemPrompt = null;
 let isLocalActive = false;
+// 'llama' answers with a model on this computer, 'opencode' through OpenCode, 'claude' through Claude Code
+// with the user's Claude subscription. Whisper transcribes speech on this computer for all three.
+let llmBackend = 'llama';
+let opencode = null; // { server, model, variant, sessionId, inputTokens }
+let claude = null; // a ClaudeChat from claude.js; Claude Code keeps the conversation
+let answerAbort = null; // cancels answers in progress when the session ends
+let answerQueue = Promise.resolve();
 let initializationController = null;
 let llamaCacheSnapshot = new Set();
+let pendingCleanup = Promise.resolve(); // deletions of finished OpenCode conversations
 
-let isSpeaking = false;
-let speechBuffers = [];
-let silenceFrameCount = 0;
-let speechFrameCount = 0;
+// Streamed answers reach the window at most this often; every update re-renders the whole answer
+const RESPONSE_UPDATE_INTERVAL_MS = 60;
+// Longer stretches of speech are transcribed in pieces, so answers keep coming during a long question
+const MAX_SPEECH_SECONDS = 25;
+const MAX_SPEECH_BYTES = 16000 * 2 * MAX_SPEECH_SECONDS;
+// Past this much context, the next question starts a fresh OpenCode conversation so answers stay fast
+const MAX_OPENCODE_CONTEXT_TOKENS = 64000;
+const OPENCODE_CHECK_TIMEOUT_MS = 45000;
 
 const VAD_MODES = {
     NORMAL: { energyThreshold: 0.01, speechFramesRequired: 3, silenceFramesRequired: 30 },
@@ -37,10 +52,30 @@ const VAD_MODES = {
 };
 
 let vadConfig = VAD_MODES.VERY_AGGRESSIVE;
-let resampleRemainder = Buffer.alloc(0);
 
-function resample24kTo16k(inputBuffer) {
-    const combined = Buffer.concat([resampleRemainder, inputBuffer]);
+// System audio and the microphone are separate streams. Each keeps its own resampler and speech
+// detector, so speech from one is never spliced into speech from the other.
+const audioSources = new Map();
+
+function getAudioSource(name) {
+    let state = audioSources.get(name);
+    if (!state) {
+        state = {
+            name,
+            resampleRemainder: Buffer.alloc(0),
+            isSpeaking: false,
+            speechBuffers: [],
+            speechBytes: 0,
+            silenceFrameCount: 0,
+            speechFrameCount: 0,
+        };
+        audioSources.set(name, state);
+    }
+    return state;
+}
+
+function resample24kTo16k(state, inputBuffer) {
+    const combined = Buffer.concat([state.resampleRemainder, inputBuffer]);
     const inputSamples = Math.floor(combined.length / 2);
     const outputSamples = Math.floor((inputSamples * 2) / 3);
     const outputBuffer = Buffer.alloc(outputSamples * 2);
@@ -57,7 +92,7 @@ function resample24kTo16k(inputBuffer) {
 
     const consumedInputSamples = Math.ceil((outputSamples * 3) / 2);
     const remainderStart = consumedInputSamples * 2;
-    resampleRemainder = remainderStart < combined.length ? combined.slice(remainderStart) : Buffer.alloc(0);
+    state.resampleRemainder = remainderStart < combined.length ? combined.slice(remainderStart) : Buffer.alloc(0);
 
     return outputBuffer;
 }
@@ -75,37 +110,53 @@ function calculateRms(pcm16Buffer) {
     return Math.sqrt(sumSquares / samples);
 }
 
-function processVad(pcm16kBuffer) {
+// Hands the speech collected so far to Whisper. With keepListening the speaker is still talking:
+// collection carries on without waiting for speech to start again.
+function finishSpeech(state, keepListening = false) {
+    const audioData = Buffer.concat(state.speechBuffers);
+    state.speechBuffers = [];
+    state.speechBytes = 0;
+    state.isSpeaking = keepListening;
+    if (!keepListening) {
+        state.silenceFrameCount = 0;
+        state.speechFrameCount = 0;
+    }
+    console.log(`[LocalAI] Speech ${keepListening ? 'piece' : 'ended'} (${state.name}), ${audioData.length} bytes`);
+    sendToRenderer('update-status', 'Transcribing...');
+    handleSpeechEnd(audioData);
+}
+
+function processVad(state, pcm16kBuffer) {
     const rms = calculateRms(pcm16kBuffer);
     const isVoice = rms > vadConfig.energyThreshold;
 
     if (isVoice) {
-        speechFrameCount += 1;
-        silenceFrameCount = 0;
+        state.speechFrameCount += 1;
+        state.silenceFrameCount = 0;
 
-        if (!isSpeaking && speechFrameCount >= vadConfig.speechFramesRequired) {
-            isSpeaking = true;
-            speechBuffers = [];
-            console.log('[LocalAI] Speech started (RMS:', rms.toFixed(4), ')');
+        if (!state.isSpeaking && state.speechFrameCount >= vadConfig.speechFramesRequired) {
+            state.isSpeaking = true;
+            state.speechBuffers = [];
+            state.speechBytes = 0;
+            console.log(`[LocalAI] Speech started (${state.name}, RMS ${rms.toFixed(4)})`);
             sendToRenderer('update-status', 'Listening... (speech detected)');
         }
     } else {
-        silenceFrameCount += 1;
-        speechFrameCount = 0;
+        state.silenceFrameCount += 1;
+        state.speechFrameCount = 0;
 
-        if (isSpeaking && silenceFrameCount >= vadConfig.silenceFramesRequired) {
-            isSpeaking = false;
-            const audioData = Buffer.concat(speechBuffers);
-            speechBuffers = [];
-            console.log('[LocalAI] Speech ended, accumulated', audioData.length, 'bytes');
-            sendToRenderer('update-status', 'Transcribing...');
-            handleSpeechEnd(audioData);
+        if (state.isSpeaking && state.silenceFrameCount >= vadConfig.silenceFramesRequired) {
+            finishSpeech(state);
             return;
         }
     }
 
-    if (isSpeaking) {
-        speechBuffers.push(Buffer.from(pcm16kBuffer));
+    if (state.isSpeaking) {
+        state.speechBuffers.push(Buffer.from(pcm16kBuffer));
+        state.speechBytes += pcm16kBuffer.length;
+        if (state.speechBytes >= MAX_SPEECH_BYTES) {
+            finishSpeech(state, true);
+        }
     }
 }
 
@@ -166,21 +217,84 @@ async function handleSpeechEnd(audioData) {
         return;
     }
 
+    let transcription;
     try {
-        const transcription = await transcribeAudio(audioData);
-
-        if (!transcription || transcription.length < 2) {
-            console.log('[LocalAI] Empty transcription, skipping');
-            sendToRenderer('update-status', 'Listening...');
-            return;
-        }
-
-        sendToRenderer('update-status', 'Generating response...');
-        await sendToLlama(transcription);
+        transcription = await transcribeAudio(audioData);
     } catch (error) {
         console.error('[LocalAI] Transcription error:', error);
         sendToRenderer('update-status', 'Transcription error: ' + error.message);
+        return;
     }
+
+    if (!isLocalActive) return;
+
+    if (!transcription || transcription.length < 2) {
+        console.log('[LocalAI] Empty transcription, skipping');
+        sendToRenderer('update-status', 'Listening...');
+        return;
+    }
+
+    sendToRenderer('update-status', 'Generating response...');
+    // sendToLlama reports its own failures, so they are not relabelled as transcription errors
+    await sendToLlama(transcription).catch(() => {});
+}
+
+// Streams an answer to the window: the first piece at once, then at most one update per interval
+function createResponseEmitter() {
+    let started = false;
+    let lastSent = '';
+    let pending = null;
+    let timer = null;
+
+    const flushPending = () => {
+        timer = null;
+        if (pending !== null && pending !== lastSent) {
+            sendToRenderer('update-response', pending);
+            lastSent = pending;
+        }
+        pending = null;
+    };
+
+    return {
+        push(text) {
+            if (!started) {
+                started = true;
+                lastSent = text;
+                sendToRenderer('new-response', text);
+                return;
+            }
+            pending = text;
+            if (!timer) timer = setTimeout(flushPending, RESPONSE_UPDATE_INTERVAL_MS);
+        },
+        finish(finalText) {
+            clearTimeout(timer);
+            timer = null;
+            if (typeof finalText === 'string') pending = finalText;
+            if (!started) {
+                if (pending) {
+                    started = true;
+                    lastSent = pending;
+                    sendToRenderer('new-response', pending);
+                }
+                pending = null;
+                return;
+            }
+            flushPending();
+        },
+        cancel() {
+            clearTimeout(timer);
+            timer = null;
+            pending = null;
+        },
+    };
+}
+
+function escapeHtml(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function backendLabel(backend = llmBackend) {
+    return { opencode: 'OpenCode', claude: 'Claude' }[backend] || 'Local AI';
 }
 
 async function readStreamingResponse(response, onText) {
@@ -228,6 +342,7 @@ async function requestLlama(messages, onText) {
                 enable_thinking: false,
             },
         }),
+        signal: answerAbort?.signal,
     });
 
     if (!response.ok || !response.body) {
@@ -238,38 +353,130 @@ async function requestLlama(messages, onText) {
     return readStreamingResponse(response, onText);
 }
 
-async function sendToLlama(transcription) {
-    localConversationHistory.push({
-        role: 'user',
-        content: transcription.trim(),
-    });
+// OpenCode keeps the conversation itself. A conversation that has grown large is replaced by a new one.
+async function getOpencodeSessionId(state) {
+    if (state.sessionId && state.inputTokens <= MAX_OPENCODE_CONTEXT_TOKENS) {
+        return state.sessionId;
+    }
 
+    const previous = state.sessionId;
+    const sessionId = await state.server.createSession('Cheating Daddy');
+    if (state !== opencode) {
+        // The session ended while this one was being created
+        state.server.deleteSession(sessionId).catch(() => {});
+        throw new DOMException('The session ended.', 'AbortError');
+    }
+    state.sessionId = sessionId;
+    state.inputTokens = 0;
+    if (previous) {
+        console.log('[LocalAI] OpenCode conversation grew large, starting a new one');
+        state.server.deleteSession(previous).catch(() => {});
+    }
+    return sessionId;
+}
+
+async function askOpencode(input, emitter) {
+    // Taken before any wait: closing the session clears both
+    const state = opencode;
+    const { signal } = answerAbort;
+    const system = currentSystemPrompt;
+    const sessionId = await getOpencodeSessionId(state);
+    signal.throwIfAborted();
+    const result = await state.server.prompt(
+        sessionId,
+        { ...input, system, model: state.model, variant: state.variant },
+        {
+            onText: emitter.push,
+            onThinking: () => sendToRenderer('update-status', 'Thinking...'),
+            onRetry: retry => sendToRenderer('update-status', `OpenCode is retrying: ${retry.message || 'the model is busy'}`),
+            signal,
+        }
+    );
+    state.inputTokens = result.inputTokens;
+    return result.text;
+}
+
+// Claude Code keeps the conversation, so only the new question goes to it.
+// content: Anthropic content blocks; summary: the question as text, kept in case Claude Code restarts.
+function askClaude(content, summary, emitter) {
+    return claude.ask(content, summary, {
+        onText: emitter.push,
+        onThinking: () => sendToRenderer('update-status', 'Thinking...'),
+        onStatus: status => sendToRenderer('update-status', status),
+    });
+}
+
+// Answers run one at a time: two streams would overwrite each other on screen
+function runInOrder(task) {
+    const { signal } = answerAbort;
+    const run = answerQueue.then(() => {
+        signal.throwIfAborted();
+        return task();
+    });
+    answerQueue = run.catch(() => {});
+    return run;
+}
+
+function trimLocalHistory() {
     if (localConversationHistory.length > 20) {
         localConversationHistory = localConversationHistory.slice(-20);
     }
+    // A trimmed conversation must still open with the user
+    while (localConversationHistory[0]?.role === 'assistant') {
+        localConversationHistory.shift();
+    }
+}
+
+// A question that got no answer must not stay in the history, or the next request has two user turns in a row
+function removeFromHistory(entry) {
+    const index = localConversationHistory.indexOf(entry);
+    if (index >= 0) {
+        localConversationHistory.splice(index, 1);
+    }
+}
+
+function sendToLlama(transcription) {
+    return runInOrder(() => answerText(transcription));
+}
+
+async function answerText(transcription) {
+    const question = transcription.trim();
+    const label = backendLabel();
+    const emitter = createResponseEmitter();
+    let userEntry = null;
 
     try {
-        const messages = [{ role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' }, ...localConversationHistory];
-
-        let isFirst = true;
-        const fullText = await requestLlama(messages, text => {
-            sendToRenderer(isFirst ? 'new-response' : 'update-response', text);
-            isFirst = false;
-        });
-
-        if (fullText.trim()) {
-            localConversationHistory.push({
-                role: 'assistant',
-                content: fullText.trim(),
-            });
-            saveConversationTurn(transcription, fullText);
+        let answer;
+        if (llmBackend === 'opencode') {
+            answer = await askOpencode({ text: question }, emitter);
+        } else if (llmBackend === 'claude') {
+            answer = await askClaude([{ type: 'text', text: question }], question, emitter);
+        } else {
+            userEntry = { role: 'user', content: question };
+            localConversationHistory.push(userEntry);
+            trimLocalHistory();
+            const messages = [{ role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' }, ...localConversationHistory];
+            answer = await requestLlama(messages, emitter.push);
+            if (answer.trim()) {
+                localConversationHistory.push({ role: 'assistant', content: answer.trim() });
+            }
         }
 
-        console.log('[LocalAI] Llama response completed');
+        emitter.finish(answer);
+        if (answer.trim()) {
+            saveConversationTurn(question, answer);
+        }
+        console.log('[LocalAI] Response completed');
         sendToRenderer('update-status', 'Listening...');
     } catch (error) {
-        console.error('[LocalAI] Llama error:', error);
-        sendToRenderer('update-status', 'Local AI error: ' + error.message);
+        emitter.cancel();
+        if (userEntry) removeFromHistory(userEntry);
+        if (error.name === 'AbortError') return; // the session ended
+
+        console.error(`[LocalAI] ${label} response error:`, error);
+        sendToRenderer('update-status', `${label} error: ${error.message}`);
+        // The status line is small, so the reason also goes where the answer would have appeared
+        sendToRenderer('new-response', `**${label} error:** ${escapeHtml(error.message)}`);
         throw error;
     }
 }
@@ -324,14 +531,17 @@ function removeNewLlamaCacheEntries() {
     }
 }
 
-async function prepareNativeFiles(llamaModelReference, whisperModel, signal) {
+async function prepareNativeFiles(llamaModelReference, whisperModel, signal, needsLlama = true) {
     const binaryProgress = label => progress => {
         sendToRenderer('update-status', formatDownloadStatus(label, progress));
         sendDownloadProgress(label, progress);
     };
 
-    sendDownloadProgress('Checking Llama runner');
-    const llamaBinaryPath = await ensureNativeBinary('llama', binaryProgress('Llama runner'), signal);
+    let llamaBinaryPath = null;
+    if (needsLlama) {
+        sendDownloadProgress('Checking Llama runner');
+        llamaBinaryPath = await ensureNativeBinary('llama', binaryProgress('Llama runner'), signal);
+    }
 
     sendDownloadProgress('Checking Whisper runner');
     const whisperBinaryPath = await ensureNativeBinary('whisper', binaryProgress('Whisper runner'), signal);
@@ -345,6 +555,10 @@ async function prepareNativeFiles(llamaModelReference, whisperModel, signal) {
         sendToRenderer('whisper-downloading', false);
     }
 
+    if (!needsLlama) {
+        return { whisperBinaryPath, whisperModelPath };
+    }
+
     sendDownloadProgress('Checking language model');
     const llamaFiles = await ensureLlamaModel(llamaModelReference, binaryProgress('Language model'), binaryProgress('Vision model'), signal);
     return {
@@ -356,14 +570,18 @@ async function prepareNativeFiles(llamaModelReference, whisperModel, signal) {
     };
 }
 
-function validatePreparedNativeFiles(nativeFiles) {
+function validatePreparedNativeFiles(nativeFiles, needsLlama = true) {
     const requiredFiles = [
-        ['Llama runner', nativeFiles.llamaBinaryPath],
         ['Whisper runner', nativeFiles.whisperBinaryPath],
         ['Whisper model', nativeFiles.whisperModelPath],
-        ['Language model', nativeFiles.llamaModelPath],
-        ['Vision model', nativeFiles.projectorPath],
     ];
+    if (needsLlama) {
+        requiredFiles.push(
+            ['Llama runner', nativeFiles.llamaBinaryPath],
+            ['Language model', nativeFiles.llamaModelPath],
+            ['Vision model', nativeFiles.projectorPath]
+        );
+    }
 
     for (const [label, filePath] of requiredFiles) {
         if (!filePath || !fs.existsSync(filePath)) {
@@ -422,33 +640,143 @@ async function startLlamaServer(executablePath, modelPath, projectorPath) {
     await waitForServer(`${llamaBaseUrl}/health`, llamaProcess, 30 * 60 * 1000);
 }
 
-async function initializeLocalSession(model, whisperModel, profile, customPrompt) {
-    console.log('[LocalAI] Initializing native local session:', { model, whisperModel, profile });
-    sendToRenderer('session-initializing', true);
+function getOpencodeDataDir() {
+    return path.join(getConfigDir(), 'opencode');
+}
+
+// Interview transcripts do not belong in the user's own OpenCode history, so the conversation is deleted with the session
+function releaseOpencode(state) {
+    if (!state) return;
+    const sessionId = state.sessionId;
+    state.sessionId = null;
+    if (sessionId) {
+        const deletion = state.server.deleteSession(sessionId).catch(() => {});
+        pendingCleanup = Promise.all([pendingCleanup, deletion]).then(() => {});
+    }
+    state.server.release();
+}
+
+async function startOpencode(model, preferredVariant, signal) {
+    const server = getOpencodeServer(getOpencodeDataDir());
+    server.hold();
+    const state = { server, model, variant: undefined, sessionId: null, inputTokens: 0 };
 
     try {
+        await server.start({ smallModel: model });
+        signal.throwIfAborted();
+
+        const models = await server.listModels();
+        const info = models.find(entry => entry.id === model);
+        if (!info) {
+            throw new Error(
+                `${model} is not available in your OpenCode. Pick another model, or sign in with "opencode auth login" if it needs an OpenCode Go key.`
+            );
+        }
+        state.variant = pickVariant(info.variants, preferredVariant);
+
+        // One tiny question up front, so an expired key or a used-up free limit shows now rather than mid-session
+        sendToRenderer('update-status', `Checking ${info.name}...`);
+        sendDownloadProgress(`Checking ${info.name}`);
+        const checkSession = await server.createSession('Cheating Daddy check');
+        const timeout = AbortSignal.timeout(OPENCODE_CHECK_TIMEOUT_MS);
+        try {
+            await server.prompt(
+                checkSession,
+                { text: 'Reply with the single word OK.', system: 'Reply with the single word OK.', model, variant: pickVariant(info.variants) },
+                { signal: AbortSignal.any([signal, timeout]) }
+            );
+        } catch (error) {
+            if (timeout.aborted && !signal.aborted) {
+                throw new Error(
+                    `${info.name} did not answer a test question within ${OPENCODE_CHECK_TIMEOUT_MS / 1000} seconds. Try again or pick another model.`
+                );
+            }
+            throw error;
+        } finally {
+            server.deleteSession(checkSession).catch(() => {});
+        }
+
+        signal.throwIfAborted();
+        state.sessionId = await server.createSession('Cheating Daddy');
+        return state;
+    } catch (error) {
+        releaseOpencode(state);
+        throw error;
+    }
+}
+
+// Starts Claude Code and checks the sign-in before anything is downloaded
+async function startClaude(model, effort, signal) {
+    sendToRenderer('update-status', 'Starting Claude...');
+    sendDownloadProgress('Starting Claude');
+    const chat = await claudeCode.createChat({ model, effort, systemPrompt: currentSystemPrompt });
+    if (signal.aborted) {
+        chat.close();
+        signal.throwIfAborted();
+    }
+    return chat;
+}
+
+async function listOpencodeModels() {
+    const server = getOpencodeServer(getOpencodeDataDir());
+    server.hold();
+    try {
+        await server.start();
+        return await server.listModels();
+    } finally {
+        server.release(60000);
+    }
+}
+
+async function initializeLocalSession(model, whisperModel, profile, customPrompt, options = {}) {
+    const backend = ['opencode', 'claude'].includes(options.backend) ? options.backend : 'llama';
+    const usesLlama = backend === 'llama';
+    const label = backendLabel(backend);
+    console.log('[LocalAI] Initializing session:', { model, whisperModel, profile, backend });
+    sendToRenderer('session-initializing', true);
+
+    let controller = null;
+    let opencodeState = null;
+    let claudeState = null;
+    try {
         closeLocalSession();
-        initializationController = new AbortController();
+        llmBackend = backend;
+        controller = new AbortController();
+        initializationController = controller;
         llamaCacheSnapshot = getDirectoryEntries(path.join(getModelsDirectory(), 'llama'));
         currentSystemPrompt = getSystemPrompt(profile, customPrompt, false);
-        llamaModel = model;
+        llamaModel = usesLlama ? model : null;
 
-        const nativeFiles = await prepareNativeFiles(model, whisperModel, initializationController.signal);
-        validatePreparedNativeFiles(nativeFiles);
+        // Check the answering service before downloading anything
+        if (backend === 'opencode') {
+            sendToRenderer('update-status', 'Starting OpenCode...');
+            sendDownloadProgress('Starting OpenCode');
+            opencodeState = await startOpencode(model, options.variant, controller.signal);
+        } else if (backend === 'claude') {
+            claudeState = await startClaude(model, options.effort, controller.signal);
+        }
+
+        const nativeFiles = await prepareNativeFiles(model, whisperModel, controller.signal, usesLlama);
+        validatePreparedNativeFiles(nativeFiles, usesLlama);
 
         sendToRenderer('update-status', 'Starting Whisper...');
         sendDownloadProgress('Starting Whisper');
         await startWhisperServer(nativeFiles.whisperBinaryPath, nativeFiles.whisperModelPath);
 
-        sendToRenderer('update-status', 'Loading local language model...');
-        sendDownloadProgress('Loading language model');
-        await startLlamaServer(nativeFiles.llamaBinaryPath, nativeFiles.llamaModelPath, nativeFiles.projectorPath);
+        if (usesLlama) {
+            sendToRenderer('update-status', 'Loading local language model...');
+            sendDownloadProgress('Loading language model');
+            await startLlamaServer(nativeFiles.llamaBinaryPath, nativeFiles.llamaModelPath, nativeFiles.projectorPath);
+        }
+        // Cancel can arrive during steps that cannot be interrupted
+        controller.signal.throwIfAborted();
 
-        isSpeaking = false;
-        speechBuffers = [];
-        silenceFrameCount = 0;
-        speechFrameCount = 0;
-        resampleRemainder = Buffer.alloc(0);
+        opencode = opencodeState;
+        opencodeState = null;
+        claude = claudeState;
+        answerAbort = new AbortController();
+        answerQueue = Promise.resolve();
+        audioSources.clear();
         localConversationHistory = [];
 
         initializeNewSession(profile, customPrompt);
@@ -456,33 +784,39 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         initializationController = null;
         sendToRenderer('local-ai-download-progress', { active: false });
         sendToRenderer('session-initializing', false);
-        sendToRenderer('update-status', 'Local AI ready - Listening...');
-        console.log('[LocalAI] Native session initialized successfully');
+        sendToRenderer('update-status', `${label} ready - Listening...`);
+        console.log('[LocalAI] Session initialized successfully');
         return true;
     } catch (error) {
-        const wasCancelled = error.name === 'AbortError' || initializationController?.signal.aborted;
+        const wasCancelled = error.name === 'AbortError' || controller?.signal.aborted;
         if (wasCancelled) {
             console.log('[LocalAI] Initialization cancelled');
         } else {
             console.error('[LocalAI] Initialization error:', error);
         }
+        releaseOpencode(opencodeState);
         closeLocalSession();
         if (wasCancelled) {
             removeNewLlamaCacheEntries();
         }
         sendToRenderer('local-ai-download-progress', { active: false });
         sendToRenderer('session-initializing', false);
-        sendToRenderer('update-status', wasCancelled ? 'Local AI download cancelled' : 'Local AI error: ' + error.message);
+        sendToRenderer('update-status', wasCancelled ? `${label} setup cancelled` : `${label} error: ${error.message}`);
+        if (!wasCancelled) {
+            sendToRenderer('session-start-error', `${label} could not start: ${error.message}`);
+        }
         return false;
     }
 }
 
-function processLocalAudio(monoChunk24k) {
+// source is 'system' (what the other side says) or 'mic' (the user)
+function processLocalAudio(monoChunk24k, source = 'system') {
     if (!isLocalActive) return;
 
-    const pcm16k = resample24kTo16k(monoChunk24k);
+    const state = getAudioSource(source);
+    const pcm16k = resample24kTo16k(state, monoChunk24k);
     if (pcm16k.length > 0) {
-        processVad(pcm16k);
+        processVad(state, pcm16k);
     }
 }
 
@@ -490,6 +824,14 @@ function closeLocalSession() {
     isLocalActive = false;
     initializationController?.abort();
     initializationController = null;
+    answerAbort?.abort();
+    answerAbort = null;
+    answerQueue = Promise.resolve();
+    releaseOpencode(opencode);
+    opencode = null;
+    claude?.close();
+    claude = null;
+    llmBackend = 'llama';
     stopNativeServer(llamaProcess);
     stopNativeServer(whisperProcess);
     llamaProcess = null;
@@ -497,13 +839,15 @@ function closeLocalSession() {
     llamaBaseUrl = null;
     whisperBaseUrl = null;
     llamaModel = null;
-    isSpeaking = false;
-    speechBuffers = [];
-    silenceFrameCount = 0;
-    speechFrameCount = 0;
-    resampleRemainder = Buffer.alloc(0);
+    audioSources.clear();
     localConversationHistory = [];
     currentSystemPrompt = null;
+}
+
+// Ends the session before the app quits, waiting briefly for OpenCode to delete the conversation
+async function shutdown() {
+    closeLocalSession();
+    await Promise.race([pendingCleanup, new Promise(resolve => setTimeout(resolve, 2000))]);
 }
 
 async function cancelLocalInitialization() {
@@ -525,66 +869,92 @@ function isLocalSessionActive() {
     return isLocalActive;
 }
 
+function hasActiveLlm() {
+    if (!isLocalActive) return false;
+    if (llmBackend === 'opencode') return Boolean(opencode);
+    if (llmBackend === 'claude') return Boolean(claude);
+    return Boolean(llamaProcess);
+}
+
 async function sendLocalText(text) {
-    if (!isLocalActive || !llamaProcess) {
-        return { success: false, error: 'No active local session' };
+    if (!hasActiveLlm()) {
+        return { success: false, error: 'No active session' };
     }
 
-    try {
-        await sendToLlama(text);
-        return { success: true };
-    } catch (error) {
-        return { success: false, error: error.message };
-    }
+    // The answer streams to the window, and failures are shown there, so the caller does not wait for it
+    sendToLlama(text).catch(() => {});
+    return { success: true };
 }
 
 async function sendLocalImage(base64Data, prompt) {
-    if (!isLocalActive || !llamaProcess) {
-        return { success: false, error: 'No active local session' };
-    }
-
-    const userMessage = {
-        role: 'user',
-        content: [
-            { type: 'text', text: prompt },
-            {
-                type: 'image_url',
-                image_url: {
-                    url: `data:image/jpeg;base64,${base64Data}`,
-                },
-            },
-        ],
-    };
-
-    localConversationHistory.push({ role: 'user', content: prompt });
-    if (localConversationHistory.length > 20) {
-        localConversationHistory = localConversationHistory.slice(-20);
+    if (!hasActiveLlm()) {
+        return { success: false, error: 'No active session' };
     }
 
     try {
+        return await runInOrder(() => answerImage(base64Data, prompt));
+    } catch (error) {
+        return { success: false, error: error.name === 'AbortError' ? 'The session ended' : error.message };
+    }
+}
+
+async function answerImage(base64Data, prompt) {
+    const label = backendLabel();
+    const model = { opencode: opencode?.model, claude: claude?.model }[llmBackend] || llamaModel;
+    const emitter = createResponseEmitter();
+    let historyEntry = null;
+
+    try {
         sendToRenderer('update-status', 'Analyzing image...');
-        const messages = [
-            { role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' },
-            ...localConversationHistory.slice(0, -1),
-            userMessage,
-        ];
-
-        let isFirst = true;
-        const fullText = await requestLlama(messages, text => {
-            sendToRenderer(isFirst ? 'new-response' : 'update-response', text);
-            isFirst = false;
-        });
-
-        if (fullText.trim()) {
-            localConversationHistory.push({ role: 'assistant', content: fullText.trim() });
-            saveConversationTurn(prompt, fullText);
+        let answer;
+        if (llmBackend === 'opencode') {
+            answer = await askOpencode({ text: prompt, image: { base64: base64Data, mime: 'image/jpeg', filename: 'screenshot.jpg' } }, emitter);
+        } else if (llmBackend === 'claude') {
+            answer = await askClaude(
+                [
+                    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64Data } },
+                    { type: 'text', text: prompt },
+                ],
+                `${prompt} [screenshot]`,
+                emitter
+            );
+        } else {
+            // History keeps the question only; the screenshot itself goes with this request alone
+            historyEntry = { role: 'user', content: prompt };
+            localConversationHistory.push(historyEntry);
+            trimLocalHistory();
+            const userMessage = {
+                role: 'user',
+                content: [
+                    { type: 'text', text: prompt },
+                    { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64Data}` } },
+                ],
+            };
+            const messages = [
+                { role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' },
+                ...localConversationHistory.slice(0, -1),
+                userMessage,
+            ];
+            answer = await requestLlama(messages, emitter.push);
+            if (answer.trim()) {
+                localConversationHistory.push({ role: 'assistant', content: answer.trim() });
+            }
         }
 
+        emitter.finish(answer);
+        if (answer.trim()) {
+            saveScreenAnalysis(prompt, answer, model);
+        }
         sendToRenderer('update-status', 'Listening...');
-        return { success: true, text: fullText, model: llamaModel };
+        return { success: true, text: answer, model };
     } catch (error) {
-        console.error('[LocalAI] Image error:', error);
-        sendToRenderer('update-status', 'Local AI image error: ' + error.message);
+        emitter.cancel();
+        if (historyEntry) removeFromHistory(historyEntry);
+        if (error.name === 'AbortError') {
+            return { success: false, error: 'The session ended' };
+        }
+        console.error(`[LocalAI] ${label} image error:`, error);
+        sendToRenderer('update-status', `${label} image error: ${error.message}`);
         return { success: false, error: error.message };
     }
 }
@@ -595,6 +965,8 @@ module.exports = {
     processLocalAudio,
     closeLocalSession,
     isLocalSessionActive,
+    listOpencodeModels,
     sendLocalText,
     sendLocalImage,
+    shutdown,
 };
