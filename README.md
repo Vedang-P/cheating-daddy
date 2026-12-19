@@ -44,13 +44,16 @@ npm run smoke:claude
 Build the app and install it:
 
 ```bash
+scripts/create-mac-signing-identity.sh
 npm run package
 ditto "out/Cheating Daddy-darwin-arm64/Cheating Daddy.app" "/Applications/Cheating Daddy.app"
 ```
 
-The build signs the app ad hoc for use on this Mac (no Apple developer account needed). Keep the project out of folders that iCloud Drive syncs, such as Desktop and Documents when "Desktop & Documents Folders" is on: iCloud removes local copies of files in `node_modules`, and `npm run package` then hangs after "Checking your system".
+The script is needed once per Mac. It adds a "Cheating Daddy Local Signing" certificate to your login keychain, and the build signs the app with it (no Apple developer account needed), so macOS keeps the app's permissions when you rebuild. Without it the build signs the app ad hoc, and macOS asks for the permissions again after every rebuild. As with any developer certificate, anything that can run `codesign` as you could sign an app as Cheating Daddy and so inherit those permissions. To remove it, delete it in Keychain Access under login > My Certificates.
 
-On first use, macOS asks for **Screen & System Audio Recording** (needed for screenshots and system audio) and, if microphone input is on, **Microphone**. Allow them in System Settings > Privacy & Security, then reopen the app. A rebuilt app counts as a new app to macOS, so it may ask again after each rebuild.
+Keep the project out of folders that iCloud Drive syncs, such as Desktop and Documents when "Desktop & Documents Folders" is on: iCloud removes local copies of files in `node_modules`, and `npm run package` then hangs after "Checking your system".
+
+On first use, macOS asks for **Screen & System Audio Recording** (needed for screenshots and system audio) and, if microphone input is on, **Microphone**. Allow them in System Settings > Privacy & Security, then reopen the app. Builds signed with the certificate keep these permissions. When you first switch from an ad hoc build, macOS asks once more; if Cheating Daddy is switched on there but capture still fails, remove it from the list with "−" and allow it again.
 
 ## Mac and Windows from one repository
 

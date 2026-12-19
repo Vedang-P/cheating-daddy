@@ -32,15 +32,43 @@ module.exports = {
     },
     rebuildConfig: {},
     hooks: {
-        // Without a signing identity the packaged app keeps a broken signature, which can stop it opening on
-        // Apple Silicon and stops macOS remembering its permissions. Sign it ad hoc for use on this Mac.
+        // Signs the packaged app for use on this Mac; without this its signature is broken. With the certificate made by
+        // scripts/create-mac-signing-identity.sh every build is signed the same way, so macOS keeps the app's Screen Recording
+        // and Microphone permissions after a rebuild. Otherwise the app is signed ad hoc and macOS asks again after each
+        // rebuild. MAC_SIGN_IDENTITY names another certificate, or "-" for ad hoc.
         // Nested programs that are already signed, such as the bundled Claude Code, keep their own signatures.
         postPackage: async (forgeConfig, { platform, outputPaths }) => {
             if (platform !== 'darwin') return;
             const { execFileSync } = require('child_process');
             const path = require('path');
+            const identity = process.env.MAC_SIGN_IDENTITY || 'Cheating Daddy Local Signing';
+            const sign = (app, signer) => execFileSync('codesign', ['--force', '--deep', '--sign', signer, app], { stdio: 'inherit' });
+
+            let haveIdentity = false;
+            if (identity !== '-') {
+                try {
+                    haveIdentity = execFileSync('security', ['find-identity', '-p', 'codesigning'], { encoding: 'utf8' }).includes(`"${identity}"`);
+                } catch {
+                    // The keychain could not be read; sign ad hoc below
+                }
+                if (!haveIdentity) {
+                    console.warn(
+                        `No "${identity}" certificate, so this build is signed ad hoc and macOS will ask for its permissions again. Run scripts/create-mac-signing-identity.sh once to fix that.`
+                    );
+                }
+            }
+
             for (const outputPath of outputPaths) {
-                execFileSync('codesign', ['--force', '--deep', '--sign', '-', path.join(outputPath, 'Cheating Daddy.app')], { stdio: 'inherit' });
+                const app = path.join(outputPath, 'Cheating Daddy.app');
+                if (haveIdentity) {
+                    try {
+                        sign(app, identity);
+                        continue;
+                    } catch (error) {
+                        console.warn(`Signing with "${identity}" failed (${error.message}); signing ad hoc instead.`);
+                    }
+                }
+                sign(app, '-');
             }
         },
     },
