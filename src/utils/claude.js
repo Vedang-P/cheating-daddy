@@ -20,9 +20,9 @@ const DEFAULT_EFFORT = 'medium';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // Offered until Claude Code reports which models this account has
 const FALLBACK_MODELS = [
-    { value: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', description: '', efforts: EFFORTS },
-    { value: 'claude-opus-5-5', label: 'Claude Opus 5.5', description: '', efforts: EFFORTS },
-    { value: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', description: '', efforts: EFFORTS },
+    { value: 'claude-sonnet-5-5', aliases: ['sonnet'], label: 'Claude Sonnet 5.5', description: '', efforts: EFFORTS },
+    { value: 'claude-opus-5-5', aliases: ['opus'], label: 'Claude Opus 5.5', description: '', efforts: EFFORTS },
+    { value: 'claude-haiku-5-5', aliases: ['haiku'], label: 'Claude Haiku 5.5', description: '', efforts: EFFORTS },
 ];
 const AUTH_TIMEOUT_MS = 15000;
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -475,9 +475,71 @@ async function createChat({ model, effort, systemPrompt }) {
     return chat;
 }
 
+// "claude-sonnet-5-5" → "Claude Sonnet 5.5", "claude-haiku-4-5-20251001" → "Claude Haiku 4.5"
+function modelNameFromId(id) {
+    const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/i.exec(typeof id === 'string' ? id : '');
+    if (!match) return null;
+    const [, family, major, minor, longContext] = match;
+    const name = `${family.charAt(0).toUpperCase()}${family.slice(1).toLowerCase()}`;
+    return `Claude ${name} ${minor ? `${major}.${minor}` : major}${longContext ? ' (1M context)' : ''}`;
+}
+
+// Claude Code's descriptions read "Opus 5.5 · For complex work · $4/$20 per Mtok", or for its default
+// "Use the default model (currently Opus 5.5) · ..."
+function modelNameFromDescription(description) {
+    const text = typeof description === 'string' ? description.trim() : '';
+    const match = /^([A-Z][a-z]+) (\d+(?:\.\d+)?)(?: ·|$)/.exec(text) || /\(currently ([A-Z][a-z]+) (\d+(?:\.\d+)?)\)/.exec(text);
+    return match ? `Claude ${match[1]} ${match[2]}` : null;
+}
+
+// Only the tagline: the name is shown already, and API prices don't apply to a subscription
+function modelTagline(description) {
+    if (typeof description !== 'string') return '';
+    return description
+        .split('·')
+        .map(part => part.trim())
+        .filter(part => part && !/\$|per Mtok/i.test(part) && !/^[A-Z][a-z]+ \d+(?:\.\d+)?$/.test(part))
+        .join(' · ');
+}
+
+function modelEfforts(model) {
+    if (model.supportsEffort === false) return [];
+    const reported = Array.isArray(model.supportedEffortLevels) ? EFFORTS.filter(level => model.supportedEffortLevels.includes(level)) : [];
+    return reported.length ? reported : EFFORTS;
+}
+
+// Claude Code lists its models under aliases ("default", "opus", "sonnet") with bare names ("Opus").
+// Each model is offered once, under its full name, and saved by its model id so the choice doesn't
+// change when Claude Code points an alias at a newer model. Aliases are kept to match older saved choices.
+function toModelChoices(models) {
+    const rows = (Array.isArray(models) ? models : []).filter(model => model && typeof model.value === 'string' && model.value);
+    const choices = [];
+    const add = (model, atFront = false) => {
+        const value = typeof model.resolvedModel === 'string' && model.resolvedModel ? model.resolvedModel : model.value;
+        const existing = choices.find(choice => choice.value === value);
+        if (existing) {
+            if (!existing.aliases.includes(model.value)) existing.aliases.push(model.value);
+            return;
+        }
+        const choice = {
+            value,
+            aliases: model.value === value ? [] : [model.value],
+            label: modelNameFromId(value) || modelNameFromDescription(model.description) || model.displayName || value,
+            description: modelTagline(model.description),
+            efforts: modelEfforts(model),
+        };
+        if (atFront) choices.unshift(choice);
+        else choices.push(choice);
+    };
+    // "Default" repeats one of the other models, so it only gets its own row when it points elsewhere
+    rows.filter(model => model.value !== 'default').forEach(model => add(model));
+    rows.filter(model => model.value === 'default').forEach(model => add(model, true));
+    return choices;
+}
+
 function withDefaultModel(models) {
-    // The default stays selectable even when Claude Code lists it only under an alias
-    const hasDefault = models.some(model => model.value === DEFAULT_MODEL || model.resolvedModel === DEFAULT_MODEL);
+    // The app's default stays selectable even if Claude Code doesn't list it
+    const hasDefault = models.some(model => model.value === DEFAULT_MODEL || (model.aliases || []).includes(DEFAULT_MODEL));
     return hasDefault ? models : [FALLBACK_MODELS[0], ...models];
 }
 
@@ -509,13 +571,7 @@ async function probeModels() {
                 timer = setTimeout(() => reject(new Error('Claude Code did not start in time.')), 30000);
             }),
         ]);
-        const models = (init.models || []).map(model => ({
-            value: model.value,
-            resolvedModel: model.resolvedModel,
-            label: model.displayName || model.value,
-            description: model.description || '',
-            efforts: model.supportedEffortLevels?.length ? model.supportedEffortLevels : EFFORTS,
-        }));
+        const models = toModelChoices(init.models);
         if (models.length) modelsCache = withDefaultModel(models);
         return modelsCache || FALLBACK_MODELS;
     } catch (error) {
@@ -546,6 +602,8 @@ module.exports = {
     listModels,
     login,
     logout,
+    modelNameFromId,
     resolveClaudeExecutable,
+    toModelChoices,
     withDefaultModel,
 };

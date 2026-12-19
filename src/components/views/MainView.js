@@ -7,11 +7,26 @@ const CLAUDE_EFFORT_LABELS = {
     xhigh: 'Extra high',
     max: 'Max (slowest)',
 };
+const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+// Shown until Claude Code reports its own list (see toModelChoices in utils/claude.js)
 const CLAUDE_DEFAULT_MODELS = [
-    { value: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-    { value: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-    { value: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { value: 'claude-sonnet-5-5', aliases: ['sonnet'], label: 'Claude Sonnet 5.5', description: '', efforts: CLAUDE_EFFORTS },
+    { value: 'claude-opus-5-5', aliases: ['opus'], label: 'Claude Opus 5.5', description: '', efforts: CLAUDE_EFFORTS },
+    { value: 'claude-haiku-5-5', aliases: ['haiku'], label: 'Claude Haiku 5.5', description: '', efforts: CLAUDE_EFFORTS },
 ];
+
+// A saved choice may be a model id ("claude-sonnet-5-5") or an alias saved by an older version ("sonnet")
+function findClaudeModel(models, saved) {
+    return models.find(model => model.value === saved) || models.find(model => (model.aliases || []).includes(saved)) || null;
+}
+
+// "claude-fable-5-2" → "Claude Fable 5.2", for a saved model that isn't in the list
+function claudeModelName(id) {
+    const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/i.exec(id || '');
+    if (!match) return id;
+    const [, family, major, minor] = match;
+    return `Claude ${family.charAt(0).toUpperCase()}${family.slice(1).toLowerCase()} ${minor ? `${major}.${minor}` : major}`;
+}
 
 const LOCAL_LLM_PRESETS = [
     { value: 'unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M', label: 'Qwen 3.5 0.8B Q4 — 0.74 GB · Fastest' },
@@ -902,7 +917,16 @@ export class MainView extends LitElement {
     async _loadClaudeModels() {
         try {
             const models = await cheatingDaddy.claude.models();
-            if (Array.isArray(models) && models.length) this._claudeModels = models;
+            if (!Array.isArray(models) || !models.length) return;
+            this._claudeModels = models;
+
+            // Older versions saved Claude Code's aliases ("sonnet", "default"): keep that choice, saved by model id
+            const selected = findClaudeModel(models, this._claudeModel);
+            if (selected && selected.value !== this._claudeModel) {
+                await this._saveClaudeModel(selected.value);
+            } else if (selected && selected.efforts.length && !selected.efforts.includes(this._claudeEffort)) {
+                await this._saveClaudeEffort(selected.efforts.includes('medium') ? 'medium' : selected.efforts[0]);
+            }
         } catch (error) {
             console.error('Could not list Claude models:', error);
         }
@@ -1098,9 +1122,9 @@ export class MainView extends LitElement {
         this.onClearStartError();
         await cheatingDaddy.storage.updatePreference('claudeModel', model);
         // Keep the effort level if the new model has it, otherwise go back to medium
-        const efforts = this._claudeModelList().find(entry => entry.value === model)?.efforts || [];
-        if (!efforts.includes(this._claudeEffort)) {
-            await this._saveClaudeEffort(efforts.includes('medium') ? 'medium' : efforts[0] || 'medium');
+        const efforts = findClaudeModel(this._claudeModelList(), model)?.efforts || CLAUDE_EFFORTS;
+        if (efforts.length && !efforts.includes(this._claudeEffort)) {
+            await this._saveClaudeEffort(efforts.includes('medium') ? 'medium' : efforts[0]);
         }
     }
 
@@ -1393,7 +1417,8 @@ export class MainView extends LitElement {
             return html`<div class="provider-status">Checking your Claude sign-in...</div>`;
         }
         if (auth.state === 'signedIn') {
-            const plan = auth.plan ? ` (${auth.plan})` : '';
+            // Claude Code reports the plan in lower case ("max", "pro")
+            const plan = auth.plan ? ` (Claude ${auth.plan.charAt(0).toUpperCase()}${auth.plan.slice(1)})` : '';
             return html`
                 <div class="provider-status ok">
                     <span>Signed in${auth.email ? ` as ${auth.email}` : ''}${plan}</span>
@@ -1419,24 +1444,36 @@ export class MainView extends LitElement {
 
     _renderClaudeMode() {
         const models = this._claudeModelList();
-        const efforts = models.find(model => model.value === this._claudeModel)?.efforts || ['low', 'medium', 'high'];
-        const savedIsListed = models.some(model => model.value === this._claudeModel);
+        const selected = findClaudeModel(models, this._claudeModel);
+        // A model Claude Code didn't describe gets every level; Claude Code checks the choice itself
+        const efforts = selected ? selected.efforts : CLAUDE_EFFORTS;
+        const unlistedNote = this._claudeModels ? ' (not listed by Claude Code)' : '';
 
         return html`
             <div class="form-group">
                 <label class="form-label">Model</label>
                 <select @change=${e => this._saveClaudeModel(e.target.value)}>
-                    ${savedIsListed ? '' : html`<option value=${this._claudeModel} selected>${this._claudeModel}</option>`}
-                    ${models.map(model => html`<option value=${model.value} ?selected=${model.value === this._claudeModel}>${model.label}</option>`)}
+                    ${selected ? '' : html`<option value=${this._claudeModel} selected>${claudeModelName(this._claudeModel)}${unlistedNote}</option>`}
+                    ${models.map(model => html`<option value=${model.value} ?selected=${model === selected}>${model.label}</option>`)}
                 </select>
+                ${selected?.description ? html`<div class="form-hint">${selected.description}</div>` : ''}
             </div>
 
             <div class="form-group">
                 <label class="form-label">Effort</label>
-                <select @change=${e => this._saveClaudeEffort(e.target.value)}>
-                    ${efforts.map(effort => html`<option value=${effort} ?selected=${effort === this._claudeEffort}>${CLAUDE_EFFORT_LABELS[effort] || effort}</option>`)}
-                </select>
-                <div class="form-hint">How long Claude thinks before answering. Lower is faster.</div>
+                ${
+                    efforts.length
+                        ? html`<select @change=${e => this._saveClaudeEffort(e.target.value)}>
+                                  ${efforts.map(
+                                      effort =>
+                                          html`<option value=${effort} ?selected=${effort === this._claudeEffort}>
+                                              ${CLAUDE_EFFORT_LABELS[effort] || effort}
+                                          </option>`
+                                  )}
+                              </select>
+                              <div class="form-hint">How long Claude thinks before answering. Lower is faster.</div>`
+                        : html`<div class="form-hint">This model has no effort setting.</div>`
+                }
             </div>
 
             <div class="form-group">
@@ -1549,7 +1586,7 @@ export class MainView extends LitElement {
                     ${
                         {
                             opencode: 'Answers from OpenCode models, including free ones',
-                            claude: 'Answers from Claude through the Claude API',
+                            claude: 'Answers from Claude with your Claude subscription',
                             local: 'Run models locally on your machine',
                         }[this._mode]
                     }
