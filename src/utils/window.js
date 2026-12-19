@@ -3,6 +3,36 @@ const path = require('node:path');
 const storage = require('../storage');
 
 let mouseEventsIgnored = false;
+// Click-through lets clicks pass through the window to the app behind it. It is only for the live view over a
+// call: its shortcut (Cmd+M, which is also macOS's Minimize) is registered only during a session, and a session
+// always ends with click-through off. Before, Cmd+M toggled it anywhere, so Home could quietly stop taking clicks:
+// menus still highlighted, but their dropdowns never opened.
+let liveMode = false;
+const clickThrough = { keybind: null, handler: null, registered: false };
+
+function setClickThrough(mainWindow, enabled) {
+    mouseEventsIgnored = enabled;
+    if (enabled) {
+        mainWindow.setIgnoreMouseEvents(true, { forward: true });
+    } else {
+        mainWindow.setIgnoreMouseEvents(false);
+    }
+    mainWindow.webContents.send('click-through-toggled', enabled);
+}
+
+function registerClickThroughShortcut() {
+    if (!liveMode || clickThrough.registered || !clickThrough.keybind) return;
+    try {
+        clickThrough.registered = globalShortcut.register(clickThrough.keybind, clickThrough.handler);
+    } catch (error) {
+        console.error(`Failed to register toggleClickThrough (${clickThrough.keybind}):`, error);
+    }
+}
+
+function unregisterClickThroughShortcut() {
+    if (clickThrough.registered && clickThrough.keybind) globalShortcut.unregister(clickThrough.keybind);
+    clickThrough.registered = false;
+}
 
 const DEFAULT_MAIN_WINDOW_SIZE = { width: 1100, height: 800 };
 const MIN_WINDOW_SIZE = { width: 700, height: 320 };
@@ -12,8 +42,9 @@ function createWindow(sendToRenderer, endSession) {
     let windowWidth = DEFAULT_MAIN_WINDOW_SIZE.width;
     let windowHeight = DEFAULT_MAIN_WINDOW_SIZE.height;
 
-    // A new window always starts with mouse events enabled
+    // A new window always starts on Home, with mouse events enabled
     mouseEventsIgnored = false;
+    liveMode = false;
 
     const mainWindow = new BrowserWindow({
         width: windowWidth,
@@ -186,25 +217,13 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, endSession)
         }
     }
 
-    // Register toggle click-through shortcut
-    if (keybinds.toggleClickThrough) {
-        try {
-            globalShortcut.register(keybinds.toggleClickThrough, () => {
-                mouseEventsIgnored = !mouseEventsIgnored;
-                if (mouseEventsIgnored) {
-                    mainWindow.setIgnoreMouseEvents(true, { forward: true });
-                    console.log('Mouse events ignored');
-                } else {
-                    mainWindow.setIgnoreMouseEvents(false);
-                    console.log('Mouse events enabled');
-                }
-                mainWindow.webContents.send('click-through-toggled', mouseEventsIgnored);
-            });
-            console.log(`Registered toggleClickThrough: ${keybinds.toggleClickThrough}`);
-        } catch (error) {
-            console.error(`Failed to register toggleClickThrough (${keybinds.toggleClickThrough}):`, error);
-        }
-    }
+    // The click-through shortcut is registered only while a session is live (see registerClickThroughShortcut)
+    clickThrough.keybind = keybinds.toggleClickThrough || null;
+    clickThrough.handler = () => {
+        if (liveMode) setClickThrough(mainWindow, !mouseEventsIgnored);
+    };
+    clickThrough.registered = false; // unregisterAll above removed it
+    registerClickThroughShortcut();
 
     // Register next step shortcut (either starts session or takes screenshot based on view)
     if (keybinds.nextStep) {
@@ -312,14 +331,19 @@ function setupWindowIpcHandlers(getWindow) {
         const mainWindow = getWindow();
         if (mainWindow && !mainWindow.isDestroyed()) {
             const isLiveMode = view === 'assistant';
+            liveMode = isLiveMode;
 
             if (process.platform !== 'win32') {
                 mainWindow.setAlwaysOnTop(isLiveMode);
                 mainWindow.setVisibleOnAllWorkspaces(isLiveMode, { visibleOnFullScreen: isLiveMode });
             }
 
-            if (!isLiveMode) {
-                mainWindow.setIgnoreMouseEvents(false);
+            if (isLiveMode) {
+                registerClickThroughShortcut();
+            } else {
+                // Home always takes clicks, and Cmd+M goes back to macOS (Minimize)
+                unregisterClickThroughShortcut();
+                setClickThrough(mainWindow, false);
             }
         }
     });

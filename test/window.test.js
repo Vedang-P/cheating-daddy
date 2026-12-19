@@ -1,0 +1,79 @@
+// Run with: npm test
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('path');
+
+// A stand-in for Electron, so window.js can run here: it records shortcuts, IPC handlers and window calls
+const shortcuts = new Map();
+const ipcHandlers = new Map();
+const fakeElectron = {
+    BrowserWindow: class {},
+    globalShortcut: {
+        register: (accelerator, handler) => (shortcuts.set(accelerator, handler), true),
+        unregister: accelerator => shortcuts.delete(accelerator),
+        unregisterAll: () => shortcuts.clear(),
+        isRegistered: accelerator => shortcuts.has(accelerator),
+    },
+    ipcMain: { on: (channel, handler) => ipcHandlers.set(channel, handler), handle: (channel, handler) => ipcHandlers.set(channel, handler) },
+    screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1440, height: 900 } }) },
+};
+const windowModule = path.join(__dirname, '../src/utils/window.js');
+const electronPath = require.resolve('electron', { paths: [path.dirname(windowModule)] });
+require.cache[electronPath] = { id: electronPath, filename: electronPath, loaded: true, exports: fakeElectron };
+const { getDefaultKeybinds, setupWindowIpcHandlers, updateGlobalShortcuts } = require(windowModule);
+
+test('click-through only works during a session, and Home always takes clicks again', () => {
+    const calls = [];
+    const window = {
+        isDestroyed: () => false,
+        setIgnoreMouseEvents: (...args) => calls.push(['ignoreMouse', ...args]),
+        setAlwaysOnTop: () => {},
+        setVisibleOnAllWorkspaces: () => {},
+        webContents: { send: (channel, value) => calls.push([channel, value]) },
+    };
+    const keybinds = getDefaultKeybinds();
+    const toggle = keybinds.toggleClickThrough;
+
+    updateGlobalShortcuts(
+        keybinds,
+        window,
+        () => {},
+        () => {}
+    );
+    setupWindowIpcHandlers(() => window);
+    const viewChanged = view => ipcHandlers.get('view-changed')({}, view);
+
+    assert.equal(shortcuts.has(toggle), false, `${toggle} is left to the system on Home`);
+    assert.ok(shortcuts.has(keybinds.nextStep), 'other shortcuts stay registered');
+
+    viewChanged('assistant');
+    assert.equal(shortcuts.has(toggle), true, 'registered when a session goes live');
+    const handler = shortcuts.get(toggle);
+    handler();
+    assert.deepEqual(calls.slice(-2), [
+        ['ignoreMouse', true, { forward: true }],
+        ['click-through-toggled', true],
+    ]);
+
+    viewChanged('main');
+    assert.equal(shortcuts.has(toggle), false, 'released when the session ends');
+    assert.deepEqual(calls.slice(-2), [
+        ['ignoreMouse', false],
+        ['click-through-toggled', false],
+    ]);
+
+    const before = calls.length;
+    handler(); // a stale press after the session must do nothing
+    assert.equal(calls.length, before);
+
+    // Shortcuts set up again mid-session (new keybinds) keep click-through available
+    viewChanged('assistant');
+    updateGlobalShortcuts(
+        keybinds,
+        window,
+        () => {},
+        () => {}
+    );
+    assert.equal(shortcuts.has(toggle), true);
+    viewChanged('main');
+});
