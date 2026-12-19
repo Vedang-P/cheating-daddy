@@ -7,14 +7,15 @@ This is our own version of [Cheating Daddy](https://github.com/sohzm/cheating-da
 ## What is different from the original
 
 - **Answers from OpenCode or Claude** instead of Gemini:
-    - **OpenCode**: the models in your own [OpenCode](https://opencode.ai) install that can read screenshots. That includes the free ones (DeepSeek V4.1 Flash 1214 Free, Muse Ember 1.1 Free, and others) and OpenCode Go models. The app runs your OpenCode as a private local server, because OpenCode's free models only work through OpenCode itself.
+    - **OpenCode**: the models in your own [OpenCode](https://opencode.ai) install that can read screenshots. That includes the free ones (DeepSeek V4.1 Flash 1214 Free, Muse Ember 1.1 Free, and others) and OpenCode Go models. With the OpenCode app installed, answers go through its background service on your OpenCode account; otherwise the app runs `opencode serve` privately.
     - **Claude**: Claude Sonnet 5.5 at medium effort (default), Opus 5.5 or Haiku 5.5, through Claude Code with your own Claude subscription.
     - **Local AI** (llama.cpp) is still there for fully offline use.
+- **Always on top**: the window floats above other apps on every desktop and over full-screen apps, on Home and during a session. macOS only allows that for apps without a Dock icon, so Cheating Daddy shows none while it runs and is not in Cmd+Tab: open it from its pinned Dock icon or Spotlight.
 - **Speech stays on the Mac**: Whisper transcribes system audio and the microphone locally, each through its own speech detector.
 - **Gemini, Groq and the paid cloud mode are removed**, along with their API keys, rate-limit tracking and transcript logs.
 - **Safer**:
     - Answers are shown as HTML, but scripts, event handlers, frames and remote images are removed first, so text on a web page cannot make the app run code.
-    - The OpenCode server the app starts has every tool switched off, its own config and a random password.
+    - OpenCode sessions get an empty folder, every tool has to ask permission and Cheating Daddy refuses every request, and the sessions are deleted afterwards. (OpenCode refuses free models for sessions with tools switched off entirely.)
     - Claude Code runs with no tools, settings files, hooks or MCP servers, and never receives another program's Claude credentials.
 - **Faster**: streamed answers are batched before they are redrawn, microphone audio is sent as raw bytes instead of base64, and long questions are transcribed in 25-second pieces.
 

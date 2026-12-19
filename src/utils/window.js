@@ -84,6 +84,15 @@ function createWindow(sendToRenderer, endSession) {
     );
 
     mainWindow.setContentProtection(true);
+    // Always on top of other apps, on every desktop Space and over full-screen apps, on Home as well as in a
+    // session. macOS only lets a window float over other apps' full-screen Spaces when its app has no Dock icon,
+    // so Electron hides the icon while the app runs. The window stays in this mode instead of switching at the
+    // start and end of each session: switching back left the window off the user's Space or unable to open
+    // dropdown menus. The 'floating' level keeps dropdown menus (a higher level) above the window.
+    if (process.platform === 'darwin') {
+        mainWindow.setAlwaysOnTop(true, 'floating');
+        mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
     if (process.platform === 'win32') {
         mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
         mainWindow.setAlwaysOnTop(true, 'screen-saver', 1);
@@ -333,11 +342,7 @@ function setupWindowIpcHandlers(getWindow) {
             const isLiveMode = view === 'assistant';
             liveMode = isLiveMode;
 
-            if (process.platform !== 'win32') {
-                mainWindow.setAlwaysOnTop(isLiveMode);
-                mainWindow.setVisibleOnAllWorkspaces(isLiveMode, { visibleOnFullScreen: isLiveMode });
-            }
-
+            // The window stays on top everywhere in every view (see createWindow); only click-through follows the view
             if (isLiveMode) {
                 registerClickThroughShortcut();
             } else {
