@@ -21,7 +21,7 @@ This is our own version of [Cheating Daddy](https://github.com/sohzm/cheating-da
 ## Requirements
 
 - macOS on Apple Silicon, and Node.js 22 with npm to build.
-- For **OpenCode**: OpenCode installed (`brew install sst/tap/opencode`) and signed in once with `opencode auth login`. OpenCode keeps its free models for its own app: from Cheating Daddy they are refused ("Free usage limit reached"), so use Go models, which need an OpenCode Go subscription.
+- For **OpenCode**: OpenCode installed (`brew install sst/tap/opencode`) and signed in once with `opencode auth login`. With the OpenCode app installed, Cheating Daddy answers through its background service, on your OpenCode account, so free models work here whenever they work in the OpenCode app. Free models have a usage limit per account; when it is used up, the error says when it resets. Go models need an OpenCode Go subscription.
 - For **Claude**: a Claude subscription. Click **Sign in with Claude** in the app: Claude Code (bundled with the app) opens Anthropic's own sign-in page and keeps the login itself. Answers count toward your plan's usage limits. Anthropic's [terms](https://code.claude.com/docs/en/legal-and-compliance) allow signing in to the unmodified Claude Code with your own subscription, but not offering that login to other people, so keep builds with this mode for your own use.
 
 ## Build, test and install

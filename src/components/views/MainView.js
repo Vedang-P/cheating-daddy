@@ -1362,7 +1362,7 @@ export class MainView extends LitElement {
                 ${savedIsListed ? '' : html`<option value=${this._ocModel} selected>${this._ocModel} (not offered by your OpenCode)</option>`}
                 ${
                     free.length
-                        ? html`<optgroup label="Free (OpenCode may refuse these outside its app)">
+                        ? html`<optgroup label="Free (limited use per OpenCode account)">
                               ${free.map(model => html`<option value=${model.id} ?selected=${model.id === this._ocModel}>${model.name}</option>`)}
                           </optgroup>`
                         : ''
@@ -1409,8 +1409,9 @@ export class MainView extends LitElement {
             ${this._renderOpencodeVariantSelect()} ${this._renderTranscriptionSection()}
 
             <div class="config-note">
-                OpenCode keeps its free models for its own app and can refuse them here ("Free usage limit reached"). Go models work with an OpenCode
-                Go subscription. Sign in once with "opencode auth login" in Terminal. Speech is transcribed in English.
+                With the OpenCode app installed, answers go through it on your OpenCode account; otherwise through the opencode command (sign in once
+                with "opencode auth login"). Free models have a usage limit per account, and OpenCode says when it resets. Go models need an OpenCode
+                Go subscription. Speech is transcribed in English.
             </div>
 
             ${this._renderStartButton()} ${this._renderDivider()} ${this._renderModeLinks()}

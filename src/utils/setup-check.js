@@ -5,7 +5,8 @@
 // Claude is checked through its sign-in, not a question.
 const path = require('path');
 const { getConfigDir, getPreferences } = require('../storage');
-const { DEFAULT_MODEL: DEFAULT_OPENCODE_MODEL, findOpencodeBinary, getOpencodeServer } = require('./opencode');
+const { DEFAULT_MODEL: DEFAULT_OPENCODE_MODEL, findOpencodeBinary } = require('./opencode');
+const { connectOpencode, hasOpencodeApp } = require('./opencode-service');
 const claudeCode = require('./claude');
 const { isWhisperDownloaded, normalizeWhisperModel } = require('./native-ai-runtime');
 const { probeSystemAudio } = require('./system-audio');
@@ -139,20 +140,19 @@ function claudeCheck(status, chosenModel, models = []) {
 async function opencodeCheck(prefs) {
     const title = 'Answers: OpenCode';
     const modelId = typeof prefs.opencodeModel === 'string' && prefs.opencodeModel.includes('/') ? prefs.opencodeModel : DEFAULT_OPENCODE_MODEL;
-    if (!findOpencodeBinary()) {
+    if (!findOpencodeBinary() && !hasOpencodeApp()) {
         return {
             id: 'answers',
             title,
             status: 'error',
-            detail: 'OpenCode isn\'t installed. Install it, then sign in with "opencode auth login" in Terminal.',
+            detail: "OpenCode isn't installed. Install the OpenCode app (or the opencode command) and sign in.",
             action: { type: 'link', value: 'https://opencode.ai/docs/', label: 'How to install' },
         };
     }
 
-    const server = getOpencodeServer(path.join(getConfigDir(), 'opencode'));
-    server.hold();
+    let server = null;
     try {
-        await server.start({ smallModel: modelId });
+        server = await connectOpencode({ dataDir: path.join(getConfigDir(), 'opencode'), smallModel: modelId });
         const models = await server.listModels();
         const info = models.find(entry => entry.id === modelId);
         if (!info) {
@@ -165,11 +165,12 @@ async function opencodeCheck(prefs) {
             };
         }
         await server.checkModel(info);
-        return { id: 'answers', title, status: 'ok', detail: `${info.name} answered a test question.` };
+        const via = server.kind === 'service' ? ' through the OpenCode app, on your OpenCode account' : '';
+        return { id: 'answers', title, status: 'ok', detail: `${info.name} answered a test question${via}.` };
     } catch (error) {
         return { id: 'answers', title, status: 'error', detail: error.message || String(error), action: HOME_ACTION };
     } finally {
-        server.release(60000);
+        server?.release(60000);
     }
 }
 

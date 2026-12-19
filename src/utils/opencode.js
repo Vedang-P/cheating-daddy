@@ -199,9 +199,8 @@ function describeError(error) {
 function describeRetry({ reason, message, action } = {}) {
     if (reason === 'free_tier_limit') {
         const detail = [action?.title, message].filter(Boolean).join(': ');
-        // OpenCode keeps its free models for its own app: requests from other apps are refused, even through
-        // the user's own "opencode serve" (OpenCode 1 and 2 alike). Waiting does not help, so say what does.
-        return `OpenCode refused the free model${detail ? ` (${detail})` : ''}. OpenCode keeps free models for its own app, so they don't work here. Pick an OpenCode Go model (needs an OpenCode Go subscription), or switch to Claude or local AI.`;
+        // The free allowance belongs to the OpenCode account and comes back after a while
+        return `Your OpenCode account has used up its free allowance for now${detail ? ` (${detail})` : ''}. It comes back after a while; until then, pick an OpenCode Go model (needs an OpenCode Go subscription), or use Claude or local AI.`;
     }
     return `OpenCode could not get an answer: ${message || 'the model is unavailable right now'}.`;
 }
@@ -407,6 +406,7 @@ async function stopLeftoverServer(pidFile) {
 
 class OpencodeServer {
     constructor({ dataDir, binaryPath = null }) {
+        this.kind = 'command'; // our own `opencode serve`, as opposed to the OpenCode app's service (opencode-service.js)
         this.dataDir = dataDir;
         this.binaryPath = binaryPath;
         this.workspace = path.join(dataDir, 'workspace');

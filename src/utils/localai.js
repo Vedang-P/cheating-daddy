@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const { getSystemPrompt } = require('./prompts');
 const { sendToRenderer, initializeNewSession, saveConversationTurn, saveScreenAnalysis } = require('./assistant');
-const { getOpencodeServer, pickVariant } = require('./opencode');
+const { pickVariant } = require('./opencode');
+const { connectOpencode } = require('./opencode-service');
 const claudeCode = require('./claude');
 const { SPEAKER_NOTE, TurnAssembler, speakerSetup } = require('./turns');
 const { getConfigDir } = require('../storage');
@@ -688,13 +689,12 @@ function releaseOpencode(state) {
     state.server.release();
 }
 
+// Through the OpenCode app's service when it is installed (same account and allowance as the app), else `opencode serve`
 async function startOpencode(model, preferredVariant, signal) {
-    const server = getOpencodeServer(getOpencodeDataDir());
-    server.hold();
+    const server = await connectOpencode({ dataDir: getOpencodeDataDir(), smallModel: model });
     const state = { server, model, variant: undefined, sessionId: null, inputTokens: 0 };
 
     try {
-        await server.start({ smallModel: model });
         signal.throwIfAborted();
 
         const models = await server.listModels();
@@ -733,10 +733,8 @@ async function startClaude(model, effort, signal) {
 }
 
 async function listOpencodeModels() {
-    const server = getOpencodeServer(getOpencodeDataDir());
-    server.hold();
+    const server = await connectOpencode({ dataDir: getOpencodeDataDir() });
     try {
-        await server.start();
         return await server.listModels();
     } finally {
         server.release(60000);

@@ -127,7 +127,7 @@ test('answer tracker reports retries, model errors and input tokens', () => {
     });
     assert.equal(retry.type, 'retry');
     assert.equal(retry.reason, 'free_tier_limit');
-    assert.match(describeRetry(retry), /OpenCode refused the free model/);
+    assert.match(describeRetry(retry), /used up its free allowance/);
     assert.match(describeRetry(retry), /OpenCode Go model/);
     assert.doesNotMatch(describeRetry(retry), /again later/, 'waiting does not help');
 
