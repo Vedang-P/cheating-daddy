@@ -48,6 +48,8 @@ npm run package
 ditto "out/Cheating Daddy-darwin-arm64/Cheating Daddy.app" "/Applications/Cheating Daddy.app"
 ```
 
+The build signs the app ad hoc for use on this Mac (no Apple developer account needed). Keep the project out of folders that iCloud Drive syncs, such as Desktop and Documents when "Desktop & Documents Folders" is on: iCloud removes local copies of files in `node_modules`, and `npm run package` then hangs after "Checking your system".
+
 On first use, macOS asks for **Screen & System Audio Recording** (needed for screenshots and system audio) and, if microphone input is on, **Microphone**. Allow them in System Settings > Privacy & Security, then reopen the app. A rebuilt app counts as a new app to macOS, so it may ask again after each rebuild.
 
 ## Mac and Windows from one repository

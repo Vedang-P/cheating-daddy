@@ -31,6 +31,19 @@ module.exports = {
         // },
     },
     rebuildConfig: {},
+    hooks: {
+        // Without a signing identity the packaged app keeps a broken signature, which can stop it opening on
+        // Apple Silicon and stops macOS remembering its permissions. Sign it ad hoc for use on this Mac.
+        // Nested programs that are already signed, such as the bundled Claude Code, keep their own signatures.
+        postPackage: async (forgeConfig, { platform, outputPaths }) => {
+            if (platform !== 'darwin') return;
+            const { execFileSync } = require('child_process');
+            const path = require('path');
+            for (const outputPath of outputPaths) {
+                execFileSync('codesign', ['--force', '--deep', '--sign', '-', path.join(outputPath, 'Cheating Daddy.app')], { stdio: 'inherit' });
+            }
+        },
+    },
     makers: [
         {
             name: '@electron-forge/maker-squirrel',
