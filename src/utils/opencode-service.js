@@ -3,9 +3,11 @@
 // CLI does, reading the address and password from OpenCode's service.json, so a model that answers in the
 // OpenCode app answers here too, on the same account and the same free allowance.
 //
-// Every session gets an empty folder and a rule that denies all tools, so screen content and speech can never
-// make OpenCode act on the computer. Sessions are deleted when a Cheating Daddy session ends. While one is open
-// it also shows in the OpenCode app, titled "Cheating Daddy".
+// Tools: every session gets an empty folder and a rule that every tool must ask first, and Cheating Daddy refuses
+// every request, so screen content and speech can never make OpenCode act on the computer. (Denying tools outright
+// would be simpler, but OpenCode refuses free-model requests from sessions with no tools at all; tested 2026-12-20.)
+// Sessions are deleted when a Cheating Daddy session ends. While one is open it also shows in the OpenCode app,
+// titled "Cheating Daddy".
 //
 // Without the OpenCode app, connectOpencode() falls back to our own `opencode serve` (OpenCode 1, opencode.js).
 
@@ -18,8 +20,11 @@ const { OpencodeError, findOpencodeBinary, getOpencodeServer, parseSseStream, pi
 const SERVICE_FILE = path.join(os.homedir(), '.local', 'state', 'opencode', 'service.json');
 // Where the OpenCode app keeps its own command, one folder per version ("2.6.4-arm64-48eeb5f63da1")
 const APP_CLI_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'rune-opencode.stable', 'cli');
-const DENY_ALL = [{ action: '*', resource: '*', effect: 'deny' }];
+const ASK_FOR_EVERYTHING = [{ action: '*', resource: '*', effect: 'ask' }];
 const INSTRUCTIONS_KEY = 'cheating-daddy';
+const TOOL_REFUSAL = 'Tools are not available here. Answer directly from the question and any screenshot you were given.';
+// Each refused tool call costs time and free allowance, so the model is told up front
+const TOOL_NOTE = 'Do not use any tools: they are not available. Answer directly from the question and any screenshot.';
 const PROVIDERS = ['opencode', 'opencode-go'];
 const REQUEST_TIMEOUT_MS = 15000;
 const ANSWER_IDLE_TIMEOUT_MS = 90000;
@@ -250,7 +255,7 @@ class OpencodeService {
         const created = await this.request('POST', '/api/session', {
             title,
             location: { directory: this.workspace },
-            permissions: DENY_ALL,
+            permissions: ASK_FOR_EVERYTHING,
         });
         const id = created?.data?.id;
         if (typeof id !== 'string' || !id) throw new OpencodeError('http', 'OpenCode did not create a session.');
@@ -282,10 +287,12 @@ class OpencodeService {
         let prefix = '';
         if (system && state.system !== system) {
             try {
-                await this.request('PUT', `/api/experimental/session/${id}/instructions/entries/${INSTRUCTIONS_KEY}`, { value: system });
+                await this.request('PUT', `/api/experimental/session/${id}/instructions/entries/${INSTRUCTIONS_KEY}`, {
+                    value: `${system}\n\n${TOOL_NOTE}`,
+                });
             } catch (error) {
                 if (error.name === 'AbortError') throw error;
-                prefix = `${system}\n\n---\n\n`;
+                prefix = `${system}\n\n${TOOL_NOTE}\n\n---\n\n`;
             }
             state.system = system;
         }
@@ -373,9 +380,10 @@ class OpencodeService {
                         onRetry?.({ message: data.error?.message });
                         break;
                     case 'permission.asked':
-                        // Tools are denied when the session is created; refuse anything that asks anyway
+                        // Every tool asks first, and every request is refused: nothing runs on this computer
                         this.request('POST', `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(data.id)}/reply`, {
                             decision: 'reject',
+                            message: TOOL_REFUSAL,
                         }).catch(() => {});
                         break;
                     case 'session.step.failed':

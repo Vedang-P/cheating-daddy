@@ -131,7 +131,7 @@ function fakeService() {
 
 const ev = (type, data) => ({ id: 'evt_x', created: 0, type, data: { sessionID: 'ses_1', ...data } });
 
-test('a question streams its answer through the service, with every tool denied', async () => {
+test('a question streams its answer through the service, with every tool asking first', async () => {
     const fake = await fakeService();
     try {
         fake.state.script = [
@@ -160,12 +160,13 @@ test('a question streams its answer through the service, with every tool denied'
         assert.deepEqual(seen, ['Hello', 'Hello world']);
 
         const created = fake.requests.find(r => r.method === 'POST' && r.path === '/api/session');
-        assert.deepEqual(created.body.permissions, [{ action: '*', resource: '*', effect: 'deny' }]);
+        // Tools stay available but must ask (OpenCode refuses free models for sessions with no tools), and are refused
+        assert.deepEqual(created.body.permissions, [{ action: '*', resource: '*', effect: 'ask' }]);
         assert.equal(created.body.title, 'Cheating Daddy');
         const model = fake.requests.find(r => r.path === '/api/session/ses_1/model');
         assert.deepEqual(model.body, { model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', variant: 'low' } });
         const instructions = fake.requests.find(r => r.path.endsWith('/instructions/entries/cheating-daddy'));
-        assert.deepEqual(instructions.body, { value: 'Be brief' });
+        assert.match(instructions.body.value, /^Be brief\n\nDo not use any tools/);
         const prompt = fake.requests.find(r => r.path === '/api/session/ses_1/prompt');
         assert.equal(prompt.body.text, 'What is 2+2?');
         assert.deepEqual(prompt.body.files, [{ uri: 'data:image/jpeg;base64,QUJD', name: 'screenshot.jpg', source: { type: 'inline' } }]);
@@ -215,9 +216,10 @@ test('a tool permission request is refused, and old services get the instruction
         assert.equal(result.text, 'Done');
         await new Promise(resolve => setTimeout(resolve, 50));
         const reply = fake.requests.find(r => r.path === '/api/session/ses_1/permission/per_1/reply');
-        assert.deepEqual(reply.body, { decision: 'reject' });
+        assert.equal(reply.body.decision, 'reject');
+        assert.match(reply.body.message, /Answer directly/, 'the model is told to carry on without tools');
         const prompt = fake.requests.find(r => r.path === '/api/session/ses_1/prompt');
-        assert.equal(prompt.body.text, 'Rules\n\n---\n\nQuestion');
+        assert.match(prompt.body.text, /^Rules\n\nDo not use any tools[^\n]*\n\n---\n\nQuestion$/);
     } finally {
         await fake.close();
     }
