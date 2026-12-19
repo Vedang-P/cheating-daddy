@@ -1,13 +1,13 @@
 // Main-process side of a session: conversation history, macOS system audio, and the IPC handlers the window calls.
 // Answers come from localai.js, which runs Whisper for speech and asks OpenCode or a local model.
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { BrowserWindow, ipcMain, systemPreferences } = require('electron');
 const { spawn } = require('child_process');
-const path = require('path');
 const { saveDebugAudio } = require('../audioUtils');
 const { getPreferences } = require('../storage');
 const { DEFAULT_MODEL } = require('./opencode');
 const claudeCode = require('./claude');
 const setupCheck = require('./setup-check');
+const { describeAudioFailure, screenRecordingHint, systemAudioHelperPath } = require('./system-audio');
 
 // Lazy-loaded to avoid circular dependency (localai.js imports from assistant.js)
 let _localai = null;
@@ -32,8 +32,6 @@ let systemAudioProc = null;
 let audioStartToken = 0;
 const AUDIO_STARTUP_WINDOW_MS = 2000;
 const AUDIO_SILENCE_WARNING_MS = 8000;
-const SCREEN_RECORDING_HINT =
-    'Allow it in System Settings > Privacy & Security > Screen & System Audio Recording (with npm start it may be listed as your terminal app), then quit and reopen.';
 
 // Limits for what the window may send
 const MAX_AUDIO_CHUNK_BYTES = 1024 * 1024;
@@ -152,20 +150,6 @@ function killExistingSystemAudioDump() {
     });
 }
 
-function describeAudioFailure(output, reason) {
-    if (/permission/i.test(output)) {
-        return `macOS has not given this app permission to record system audio. ${SCREEN_RECORDING_HINT}`;
-    }
-
-    const lastLines = output
-        .split('\n')
-        .map(line => line.trim())
-        .filter(Boolean)
-        .slice(-2)
-        .join(' ');
-    return `System audio capture ${reason}.${lastLines ? ` ${lastLines}` : ''}`;
-}
-
 // Resolves with { success, error }. Failures after the startup window are sent to the renderer as 'capture-problem'.
 async function startMacOSAudioCapture() {
     if (process.platform !== 'darwin') return { success: false, error: 'macOS audio capture only available on macOS' };
@@ -179,13 +163,15 @@ async function startMacOSAudioCapture() {
 
     console.log('Starting macOS audio capture with SystemAudioDump...');
 
-    let systemAudioPath;
-    if (app.isPackaged) {
-        systemAudioPath = path.join(process.resourcesPath, 'SystemAudioDump');
-    } else {
-        systemAudioPath = path.join(__dirname, '../assets', 'SystemAudioDump');
+    // macOS checks the app's Microphone permission when the helper records system audio. Asking here, as the
+    // app, shows macOS's usual prompt; the helper itself cannot. The answer is not enforced: the helper reports
+    // a refusal itself, and describeAudioFailure explains it.
+    if (systemPreferences.getMediaAccessStatus('microphone') === 'not-determined') {
+        await systemPreferences.askForMediaAccess('microphone');
+        if (startToken !== audioStartToken) return { success: false, error: 'Audio capture was cancelled' };
     }
 
+    const systemAudioPath = systemAudioHelperPath();
     console.log('SystemAudioDump path:', systemAudioPath);
 
     const spawnOptions = {
@@ -239,7 +225,7 @@ async function startMacOSAudioCapture() {
         silenceWarningShown = true;
         sendToRenderer('capture-problem', {
             source: 'audio',
-            message: `No system audio has arrived yet. If sound is playing, check that this app may record it. ${SCREEN_RECORDING_HINT}`,
+            message: `No system audio has arrived yet. If sound is playing, check that this app may record it. ${screenRecordingHint()}`,
         });
     }, AUDIO_SILENCE_WARNING_MS);
 

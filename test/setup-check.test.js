@@ -9,6 +9,7 @@ const {
     microphoneCheck,
     openPrivacySettings,
     screenCheck,
+    systemAudioCheck,
     whisperCheck,
 } = require('../src/utils/setup-check');
 
@@ -23,8 +24,12 @@ test('screen recording: allowed is fine, anything else offers System Settings', 
     assert.equal(screenCheck('denied', 'win32').status, 'info');
 });
 
-test('microphone: only checked when the audio setting uses it', () => {
-    assert.equal(microphoneCheck('denied', 'speaker_only', 'darwin').status, 'info');
+test('microphone: on macOS it matters in every audio mode, since system audio needs it too', () => {
+    const speakerOnly = microphoneCheck('denied', 'speaker_only', 'darwin');
+    assert.equal(speakerOnly.status, 'error');
+    assert.match(speakerOnly.detail, /other side's audio/);
+    assert.equal(microphoneCheck('not-determined', 'speaker_only', 'darwin').action.type, 'ask-microphone');
+    assert.equal(microphoneCheck('denied', 'speaker_only', 'win32').status, 'info', 'elsewhere only the microphone setting matters');
     assert.equal(microphoneCheck('granted', 'both', 'darwin').status, 'ok');
     const unasked = microphoneCheck('not-determined', 'mic_only', 'darwin');
     assert.equal(unasked.status, 'warning');
@@ -74,12 +79,50 @@ test('only the two privacy pages can be opened from the screen', async () => {
     assert.equal(opened.length, 2);
 });
 
-test('the quick checks cover permissions and speech to text', () => {
-    const rows = checkBasics({ prefs: { audioMode: 'both', whisperModel: 'tiny.en' }, mediaStatus: () => 'granted' });
+test('system audio: a test recording decides, with a fix that matches the reason', () => {
+    assert.equal(systemAudioCheck({ ok: true }, 'speaker_only', 'darwin').status, 'ok');
+    assert.equal(systemAudioCheck(null, 'mic_only', 'darwin').status, 'info');
+    assert.equal(systemAudioCheck(null, 'both', 'win32').status, 'info');
+
+    const mic = systemAudioCheck(
+        { ok: false, status: 'failed', message: 'macOS would not start system audio capture. ... Microphone ...' },
+        'both',
+        'darwin'
+    );
+    assert.equal(mic.status, 'error');
+    assert.deepEqual(mic.action, { type: 'open-settings', value: 'microphone', label: 'Open System Settings' });
+
+    const screen = systemAudioCheck(
+        { ok: false, status: 'failed', message: 'Allow it in System Settings > Privacy & Security > Screen & System Audio Recording' },
+        'both',
+        'darwin'
+    );
+    assert.equal(screen.action.value, 'screen');
+
+    const silent = systemAudioCheck({ ok: false, status: 'silent', message: 'no audio arrived' }, 'both', 'darwin');
+    assert.equal(silent.status, 'warning');
+    assert.equal(silent.action, undefined);
+});
+
+test('the quick checks cover permissions, a system audio test and speech to text', async () => {
+    let probes = 0;
+    const probeAudio = async () => {
+        probes += 1;
+        return { ok: true };
+    };
+    const rows = await checkBasics({
+        prefs: { audioMode: 'both', whisperModel: 'tiny.en' },
+        mediaStatus: () => 'granted',
+        probeAudio,
+        platform: 'darwin',
+    });
     assert.deepEqual(
         rows.map(row => row.id),
-        ['screen', 'microphone', 'whisper']
+        ['screen', 'microphone', 'system-audio', 'whisper']
     );
+    assert.equal(probes, 1);
+    await checkBasics({ prefs: { audioMode: 'mic_only' }, mediaStatus: () => 'granted', probeAudio, platform: 'darwin' });
+    assert.equal(probes, 1, 'no recording when system audio is not used');
     for (const row of rows) {
         assert.ok(['ok', 'warning', 'error', 'info'].includes(row.status), row.id);
         assert.equal(typeof row.detail, 'string');

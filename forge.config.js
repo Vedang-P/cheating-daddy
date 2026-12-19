@@ -10,7 +10,9 @@ module.exports = {
         icon: 'src/assets/logo',
         // Shown by macOS when the app first asks for the microphone (only used when microphone input is on)
         extendInfo: {
-            NSMicrophoneUsageDescription: 'Cheating Daddy transcribes your microphone when you turn on microphone input in Settings.',
+            // Shown in macOS's Microphone prompt. macOS also checks this permission when the app records system audio.
+            NSMicrophoneUsageDescription:
+                "Cheating Daddy needs the microphone to record the other side's audio from your Mac, and to transcribe you when microphone input is on in Settings.",
         },
         // use `security find-identity -v -p codesigning` to find your identity
         // for macos signing

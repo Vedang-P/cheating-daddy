@@ -22,12 +22,18 @@ export class SetupView extends LitElement {
             overflow-y: auto;
         }
 
+        /* Centred in the window like Home; auto margins (not justify-content) keep the top reachable when it scrolls */
         .wrapper {
             width: 100%;
             max-width: 480px;
+            margin: auto 0;
             display: flex;
             flex-direction: column;
             gap: var(--space-md);
+        }
+
+        .header {
+            text-align: center;
         }
 
         .page-title {
@@ -130,10 +136,11 @@ export class SetupView extends LitElement {
         }
 
         .run-again {
-            align-self: flex-start;
+            align-self: center;
         }
 
         .note {
+            text-align: center;
             font-size: var(--font-size-xs);
             line-height: var(--line-height);
             color: var(--text-secondary);
@@ -246,15 +253,16 @@ export class SetupView extends LitElement {
     render() {
         return html`
             <div class="wrapper">
-                <div>
+                <div class="header">
                     <div class="page-title">Check setup</div>
                     <div class="page-subtitle">
-                        Everything a session needs, checked before a call. OpenCode gets one tiny test question; nothing else is sent.
+                        Everything a session needs, checked before a call. System audio is recorded for a few seconds to test it and then thrown away.
+                        OpenCode gets one tiny test question; nothing else is sent.
                     </div>
                 </div>
 
                 <div class="checks">
-                    ${this._basics ? this._basics.map(row => this._renderRow(row)) : this._renderPending('Permissions and speech to text', 'Checking...')}
+                    ${this._basics ? this._basics.map(row => this._renderRow(row)) : this._renderPending('Permissions, system audio and speech to text', 'Checking... the system audio test takes a few seconds.')}
                     ${
                         this._answers
                             ? this._answers.map(row => this._renderRow(row))

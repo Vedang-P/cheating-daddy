@@ -1,11 +1,14 @@
 // The Check setup screen: what a session needs, checked in one go, with a way to fix each problem.
-// Nothing leaves this Mac except one tiny test question to the selected OpenCode model: that is the only
-// way to know its key and free limit still work. Claude is checked through its sign-in, not a question.
+// System audio is tested by recording it for a moment (the audio is thrown away), because macOS can
+// refuse it even when the permission switches look right. Nothing leaves this Mac except one tiny test
+// question to the selected OpenCode model: the only way to know its key and free limit still work.
+// Claude is checked through its sign-in, not a question.
 const path = require('path');
 const { getConfigDir, getPreferences } = require('../storage');
 const { DEFAULT_MODEL: DEFAULT_OPENCODE_MODEL, findOpencodeBinary, getOpencodeServer } = require('./opencode');
 const claudeCode = require('./claude');
 const { isWhisperDownloaded, normalizeWhisperModel } = require('./native-ai-runtime');
+const { probeSystemAudio } = require('./system-audio');
 
 // The only System Settings pages this screen can open
 const PRIVACY_PANES = {
@@ -40,14 +43,15 @@ function screenCheck(status, platform = process.platform) {
     };
 }
 
+// On macOS the system audio helper needs Microphone permission too, so it matters in every audio mode
 function microphoneCheck(status, audioMode, platform = process.platform) {
     const title = 'Microphone';
-    if (audioMode !== 'mic_only' && audioMode !== 'both') {
-        return { id: 'microphone', title, status: 'info', detail: 'Not used: Settings has the audio set to Speaker Only.' };
-    }
+    const usesMic = audioMode === 'mic_only' || audioMode === 'both';
     if (platform !== 'darwin') {
-        return { id: 'microphone', title, status: 'info', detail: 'Your system asks for it when a session starts.' };
+        const detail = usesMic ? 'Your system asks for it when a session starts.' : 'Not used: Settings has the audio set to Speaker Only.';
+        return { id: 'microphone', title, status: 'info', detail };
     }
+    const needs = usesMic ? "your microphone and the other side's audio" : "the other side's audio (macOS checks Microphone for it)";
     if (status === 'granted') {
         return { id: 'microphone', title, status: 'ok', detail: 'Allowed.' };
     }
@@ -56,7 +60,7 @@ function microphoneCheck(status, audioMode, platform = process.platform) {
             id: 'microphone',
             title,
             status: 'warning',
-            detail: "macOS hasn't asked yet. It will ask when a session starts, or you can answer now.",
+            detail: `macOS hasn't asked yet. It's needed to record ${needs}.`,
             action: { type: 'ask-microphone', label: 'Ask now' },
         };
     }
@@ -64,9 +68,29 @@ function microphoneCheck(status, audioMode, platform = process.platform) {
         id: 'microphone',
         title,
         status: 'error',
-        detail: "Not allowed, so your microphone can't be heard. Turn on Cheating Daddy in System Settings.",
+        detail: `Not allowed, so the app can't record ${needs}. Turn on Cheating Daddy in System Settings.`,
         action: { type: 'open-settings', value: 'microphone', label: 'Open System Settings' },
     };
+}
+
+// result: from probeSystemAudio, or null when it was not run
+function systemAudioCheck(result, audioMode, platform = process.platform) {
+    const title = 'System audio';
+    if (audioMode === 'mic_only') {
+        return { id: 'system-audio', title, status: 'info', detail: 'Not used: Settings has the audio set to Microphone Only.' };
+    }
+    if (platform !== 'darwin' || !result) {
+        return { id: 'system-audio', title, status: 'info', detail: 'Your system captures it when a session starts.' };
+    }
+    if (result.ok) {
+        return { id: 'system-audio', title, status: 'ok', detail: "A test recording worked, so the other side's audio will come through." };
+    }
+    const fix = /Microphone/.test(result.message)
+        ? { type: 'open-settings', value: 'microphone', label: 'Open System Settings' }
+        : /Screen & System Audio Recording/.test(result.message)
+          ? { type: 'open-settings', value: 'screen', label: 'Open System Settings' }
+          : undefined;
+    return { id: 'system-audio', title, status: result.status === 'silent' ? 'warning' : 'error', detail: result.message, action: fix };
 }
 
 function whisperCheck(modelName, downloaded) {
@@ -158,12 +182,19 @@ function localCheck() {
     };
 }
 
-// Permissions and speech to text: quick, and nothing is sent anywhere
-function checkBasics({ prefs = getPreferences(), mediaStatus = defaultMediaStatus } = {}) {
+// Permissions, a moment of test recording, and speech to text; nothing is sent anywhere
+async function checkBasics({
+    prefs = getPreferences(),
+    mediaStatus = defaultMediaStatus,
+    probeAudio = probeSystemAudio,
+    platform = process.platform,
+} = {}) {
     const whisperModel = normalizeWhisperModel(prefs.whisperModel);
+    const audio = platform === 'darwin' && prefs.audioMode !== 'mic_only' ? await probeAudio() : null;
     return [
-        screenCheck(mediaStatus('screen')),
-        microphoneCheck(mediaStatus('microphone'), prefs.audioMode),
+        screenCheck(mediaStatus('screen'), platform),
+        microphoneCheck(mediaStatus('microphone'), prefs.audioMode, platform),
+        systemAudioCheck(audio, prefs.audioMode, platform),
         whisperCheck(whisperModel, isWhisperDownloaded(whisperModel)),
     ];
 }
@@ -207,5 +238,6 @@ module.exports = {
     microphoneCheck,
     openPrivacySettings,
     screenCheck,
+    systemAudioCheck,
     whisperCheck,
 };
