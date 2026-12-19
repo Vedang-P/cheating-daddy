@@ -581,6 +581,32 @@ class OpencodeServer {
         }
     }
 
+    // Asks a model one tiny question, so an expired key or a used-up free limit shows up front.
+    // info is an entry from listModels().
+    async checkModel(info, { signal, timeoutMs = 45000 } = {}) {
+        const sessionId = await this.createSession('Cheating Daddy check');
+        const timeout = AbortSignal.timeout(timeoutMs);
+        try {
+            await this.prompt(
+                sessionId,
+                {
+                    text: 'Reply with the single word OK.',
+                    system: 'Reply with the single word OK.',
+                    model: info.id,
+                    variant: pickVariant(info.variants),
+                },
+                { signal: signal ? AbortSignal.any([signal, timeout]) : timeout }
+            );
+        } catch (error) {
+            if (timeout.aborted && !signal?.aborted) {
+                throw new Error(`${info.name} did not answer a test question within ${timeoutMs / 1000} seconds. Try again or pick another model.`);
+            }
+            throw error;
+        } finally {
+            this.deleteSession(sessionId).catch(() => {});
+        }
+    }
+
     async deleteSession(sessionId) {
         await this.request('DELETE', `/session/${encodeURIComponent(sessionId)}`);
     }

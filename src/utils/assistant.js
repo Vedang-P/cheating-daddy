@@ -7,6 +7,7 @@ const { saveDebugAudio } = require('../audioUtils');
 const { getPreferences } = require('../storage');
 const { DEFAULT_MODEL } = require('./opencode');
 const claudeCode = require('./claude');
+const setupCheck = require('./setup-check');
 
 // Lazy-loaded to avoid circular dependency (localai.js imports from assistant.js)
 let _localai = null;
@@ -378,7 +379,11 @@ function setupAssistantIpcHandlers() {
             prefs.whisperModel,
             cleanProfile(profile),
             cleanText(customPrompt),
-            { backend: 'opencode', variant: typeof prefs.opencodeVariant === 'string' ? prefs.opencodeVariant : '' }
+            {
+                backend: 'opencode',
+                variant: typeof prefs.opencodeVariant === 'string' ? prefs.opencodeVariant : '',
+                audioMode: prefs.audioMode,
+            }
         );
         if (!success) {
             currentProviderMode = null;
@@ -395,7 +400,7 @@ function setupAssistantIpcHandlers() {
             prefs.whisperModel,
             cleanProfile(profile),
             cleanText(customPrompt),
-            { backend: 'claude', effort: claudeCode.cleanEffort(prefs.claudeEffort) }
+            { backend: 'claude', effort: claudeCode.cleanEffort(prefs.claudeEffort), audioMode: prefs.audioMode }
         );
         if (!success) {
             currentProviderMode = null;
@@ -409,12 +414,25 @@ function setupAssistantIpcHandlers() {
     ipcMain.handle('claude:logout', () => claudeCode.logout());
     ipcMain.handle('claude:models', () => claudeCode.listModels());
 
+    // The Check setup screen: permissions and speech first, then the service that answers
+    ipcMain.handle('setup:check', (event, part) => (part === 'answers' ? setupCheck.checkAnswers() : setupCheck.checkBasics()));
+    ipcMain.handle('setup:ask-microphone', () => setupCheck.askMicrophone());
+    ipcMain.handle('setup:open-settings', (event, pane) => setupCheck.openPrivacySettings(pane));
+
     ipcMain.handle('initialize-local', async (event, localLlmModel, whisperModel, profile, customPrompt) => {
         if (typeof localLlmModel !== 'string' || !localLlmModel.trim() || typeof whisperModel !== 'string') {
             return false;
         }
         currentProviderMode = 'local';
-        const success = await getLocalAi().initializeLocalSession(localLlmModel.trim(), whisperModel, cleanProfile(profile), cleanText(customPrompt));
+        const success = await getLocalAi().initializeLocalSession(
+            localLlmModel.trim(),
+            whisperModel,
+            cleanProfile(profile),
+            cleanText(customPrompt),
+            {
+                audioMode: getPreferences().audioMode,
+            }
+        );
         if (!success) {
             currentProviderMode = null;
         }

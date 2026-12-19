@@ -4,6 +4,7 @@ const { getSystemPrompt } = require('./prompts');
 const { sendToRenderer, initializeNewSession, saveConversationTurn, saveScreenAnalysis } = require('./assistant');
 const { getOpencodeServer, pickVariant } = require('./opencode');
 const claudeCode = require('./claude');
+const { SPEAKER_NOTE, TurnAssembler, speakerSetup } = require('./turns');
 const { getConfigDir } = require('../storage');
 const {
     ensureNativeBinary,
@@ -31,15 +32,20 @@ let opencode = null; // { server, model, variant, sessionId, inputTokens }
 let claude = null; // a ClaudeChat from claude.js; Claude Code keeps the conversation
 let answerAbort = null; // cancels answers in progress when the session ends
 let answerQueue = Promise.resolve();
+let answerTracker = { inFlight: 0 }; // answers queued or streaming in this session
+let turns = null; // TurnAssembler: joins this session's speech into questions
+let sessionGeneration = 0; // speech still being transcribed when a session ends must not reach the next one
 let initializationController = null;
 let llamaCacheSnapshot = new Set();
 let pendingCleanup = Promise.resolve(); // deletions of finished OpenCode conversations
 
 // Streamed answers reach the window at most this often; every update re-renders the whole answer
 const RESPONSE_UPDATE_INTERVAL_MS = 60;
-// Longer stretches of speech are transcribed in pieces, so answers keep coming during a long question
+// Longer stretches of speech are transcribed in pieces, so a long question is ready soon after it ends
 const MAX_SPEECH_SECONDS = 25;
 const MAX_SPEECH_BYTES = 16000 * 2 * MAX_SPEECH_SECONDS;
+// Shorter sounds (half a second at 16 kHz) are clicks and coughs, not speech
+const MIN_SPEECH_BYTES = 16000;
 // Past this much context, the next question starts a fresh OpenCode conversation so answers stay fast
 const MAX_OPENCODE_CONTEXT_TOKENS = 64000;
 const OPENCODE_CHECK_TIMEOUT_MS = 45000;
@@ -68,6 +74,8 @@ function getAudioSource(name) {
             speechBytes: 0,
             silenceFrameCount: 0,
             speechFrameCount: 0,
+            transcriptions: Promise.resolve(), // this source's speech, transcribed one piece at a time
+            pendingTranscriptions: 0,
         };
         audioSources.set(name, state);
     }
@@ -122,8 +130,19 @@ function finishSpeech(state, keepListening = false) {
         state.speechFrameCount = 0;
     }
     console.log(`[LocalAI] Speech ${keepListening ? 'piece' : 'ended'} (${state.name}), ${audioData.length} bytes`);
+
+    if (audioData.length < MIN_SPEECH_BYTES) {
+        console.log('[LocalAI] Audio too short, skipping');
+        if (answerTracker.inFlight === 0) sendToRenderer('update-status', 'Listening...');
+        turns?.schedule(0);
+        return;
+    }
+
     sendToRenderer('update-status', 'Transcribing...');
-    handleSpeechEnd(audioData);
+    state.pendingTranscriptions += 1;
+    const generation = sessionGeneration;
+    // One speaker's pieces are transcribed one after another, so the words of a question stay in order
+    state.transcriptions = state.transcriptions.then(() => transcribeSpeech(state, audioData, generation));
 }
 
 function processVad(state, pcm16kBuffer) {
@@ -208,39 +227,44 @@ async function transcribeAudio(pcm16kBuffer) {
     return text;
 }
 
-async function handleSpeechEnd(audioData) {
-    if (!isLocalActive) return;
-
-    if (audioData.length < 16000) {
-        console.log('[LocalAI] Audio too short, skipping');
-        sendToRenderer('update-status', 'Listening...');
-        return;
-    }
-
-    let transcription;
+// Never rejects: it runs in each source's chain of transcriptions
+async function transcribeSpeech(state, audioData, generation) {
+    const current = () => isLocalActive && generation === sessionGeneration;
+    let text = '';
     try {
-        transcription = await transcribeAudio(audioData);
+        if (current()) text = await transcribeAudio(audioData);
     } catch (error) {
         console.error('[LocalAI] Transcription error:', error);
-        sendToRenderer('update-status', 'Transcription error: ' + error.message);
-        return;
+        if (current()) sendToRenderer('update-status', 'Transcription error: ' + error.message);
+    } finally {
+        state.pendingTranscriptions -= 1;
     }
+    if (!current() || !turns) return;
 
-    if (!isLocalActive) return;
+    // The turn decides when this becomes a question; status changes once an answer starts
+    turns.add(state.name, text);
+    if (answerTracker.inFlight === 0) sendToRenderer('update-status', 'Listening...');
+}
 
-    if (!transcription || transcription.length < 2) {
-        console.log('[LocalAI] Empty transcription, skipping');
-        sendToRenderer('update-status', 'Listening...');
-        return;
-    }
-
+// Called by the turn assembler with a whole question from the other side
+function answerHeard({ prompt, heard }) {
     sendToRenderer('update-status', 'Generating response...');
     // sendToLlama reports its own failures, so they are not relabelled as transcription errors
-    await sendToLlama(transcription).catch(() => {});
+    sendToLlama({ prompt, display: `Heard: “${heard}”` }).catch(() => {});
+}
+
+function isSourceTalking(name) {
+    const state = audioSources.get(name);
+    return Boolean(state && (state.isSpeaking || state.pendingTranscriptions > 0));
+}
+
+// An answer arrives with the line shown above it ("Heard: ...", "Screenshot"), when there is one
+function withQuestion(text, question) {
+    return question ? { text, question } : text;
 }
 
 // Streams an answer to the window: the first piece at once, then at most one update per interval
-function createResponseEmitter() {
+function createResponseEmitter(question = '') {
     let started = false;
     let lastSent = '';
     let pending = null;
@@ -260,7 +284,7 @@ function createResponseEmitter() {
             if (!started) {
                 started = true;
                 lastSent = text;
-                sendToRenderer('new-response', text);
+                sendToRenderer('new-response', withQuestion(text, question));
                 return;
             }
             pending = text;
@@ -274,7 +298,7 @@ function createResponseEmitter() {
                 if (pending) {
                     started = true;
                     lastSent = pending;
-                    sendToRenderer('new-response', pending);
+                    sendToRenderer('new-response', withQuestion(pending, question));
                 }
                 pending = null;
                 return;
@@ -409,11 +433,18 @@ function askClaude(content, summary, emitter) {
 // Answers run one at a time: two streams would overwrite each other on screen
 function runInOrder(task) {
     const { signal } = answerAbort;
+    const tracker = answerTracker;
+    tracker.inFlight += 1;
     const run = answerQueue.then(() => {
         signal.throwIfAborted();
         return task();
     });
     answerQueue = run.catch(() => {});
+    answerQueue.then(() => {
+        tracker.inFlight -= 1;
+        // Speech heard while this answer was on its way can be answered now, as one question
+        if (tracker === answerTracker && tracker.inFlight === 0) turns?.schedule(0);
+    });
     return run;
 }
 
@@ -435,14 +466,15 @@ function removeFromHistory(entry) {
     }
 }
 
-function sendToLlama(transcription) {
-    return runInOrder(() => answerText(transcription));
+// question: { prompt, display }: what goes to the model, and the line shown above the answer
+function sendToLlama(question) {
+    return runInOrder(() => answerText(question));
 }
 
-async function answerText(transcription) {
-    const question = transcription.trim();
+async function answerText({ prompt, display = '' }) {
+    const question = prompt.trim();
     const label = backendLabel();
-    const emitter = createResponseEmitter();
+    const emitter = createResponseEmitter(display);
     let userEntry = null;
 
     try {
@@ -476,7 +508,7 @@ async function answerText(transcription) {
         console.error(`[LocalAI] ${label} response error:`, error);
         sendToRenderer('update-status', `${label} error: ${error.message}`);
         // The status line is small, so the reason also goes where the answer would have appeared
-        sendToRenderer('new-response', `**${label} error:** ${escapeHtml(error.message)}`);
+        sendToRenderer('new-response', withQuestion(`**${label} error:** ${escapeHtml(error.message)}`, display));
         throw error;
     }
 }
@@ -677,24 +709,7 @@ async function startOpencode(model, preferredVariant, signal) {
         // One tiny question up front, so an expired key or a used-up free limit shows now rather than mid-session
         sendToRenderer('update-status', `Checking ${info.name}...`);
         sendDownloadProgress(`Checking ${info.name}`);
-        const checkSession = await server.createSession('Cheating Daddy check');
-        const timeout = AbortSignal.timeout(OPENCODE_CHECK_TIMEOUT_MS);
-        try {
-            await server.prompt(
-                checkSession,
-                { text: 'Reply with the single word OK.', system: 'Reply with the single word OK.', model, variant: pickVariant(info.variants) },
-                { signal: AbortSignal.any([signal, timeout]) }
-            );
-        } catch (error) {
-            if (timeout.aborted && !signal.aborted) {
-                throw new Error(
-                    `${info.name} did not answer a test question within ${OPENCODE_CHECK_TIMEOUT_MS / 1000} seconds. Try again or pick another model.`
-                );
-            }
-            throw error;
-        } finally {
-            server.deleteSession(checkSession).catch(() => {});
-        }
+        await server.checkModel(info, { signal, timeoutMs: OPENCODE_CHECK_TIMEOUT_MS });
 
         signal.throwIfAborted();
         state.sessionId = await server.createSession('Cheating Daddy');
@@ -745,6 +760,8 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         initializationController = controller;
         llamaCacheSnapshot = getDirectoryEntries(path.join(getModelsDirectory(), 'llama'));
         currentSystemPrompt = getSystemPrompt(profile, customPrompt, false);
+        // With both sides heard, questions arrive as labelled lines ("Them: ...", "Me: ...")
+        if (speakerSetup(options.audioMode).bothSides) currentSystemPrompt += `\n\n${SPEAKER_NOTE}`;
         llamaModel = usesLlama ? model : null;
 
         // Check the answering service before downloading anything
@@ -778,6 +795,13 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         answerQueue = Promise.resolve();
         audioSources.clear();
         localConversationHistory = [];
+        answerTracker = { inFlight: 0 };
+        turns = new TurnAssembler({
+            audioMode: options.audioMode,
+            onQuestion: answerHeard,
+            isBusy: () => answerTracker.inFlight > 0,
+            isTalking: sources => sources.some(isSourceTalking),
+        });
 
         initializeNewSession(profile, customPrompt);
         isLocalActive = true;
@@ -822,11 +846,15 @@ function processLocalAudio(monoChunk24k, source = 'system') {
 
 function closeLocalSession() {
     isLocalActive = false;
+    sessionGeneration += 1;
+    turns?.close();
+    turns = null;
     initializationController?.abort();
     initializationController = null;
     answerAbort?.abort();
     answerAbort = null;
     answerQueue = Promise.resolve();
+    answerTracker = { inFlight: 0 };
     releaseOpencode(opencode);
     opencode = null;
     claude?.close();
@@ -882,7 +910,7 @@ async function sendLocalText(text) {
     }
 
     // The answer streams to the window, and failures are shown there, so the caller does not wait for it
-    sendToLlama(text).catch(() => {});
+    sendToLlama({ prompt: text, display: `You typed: “${text}”` }).catch(() => {});
     return { success: true };
 }
 
@@ -901,7 +929,7 @@ async function sendLocalImage(base64Data, prompt) {
 async function answerImage(base64Data, prompt) {
     const label = backendLabel();
     const model = { opencode: opencode?.model, claude: claude?.model }[llmBackend] || llamaModel;
-    const emitter = createResponseEmitter();
+    const emitter = createResponseEmitter('Screenshot');
     let historyEntry = null;
 
     try {

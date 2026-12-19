@@ -203,6 +203,22 @@ export class AssistantView extends LitElement {
 
         /* ── Response area ── */
 
+        /* What the answer below responds to: "Heard: ...", "You typed: ...", "Screenshot" */
+        .response-question {
+            flex: none;
+            padding: var(--space-sm) var(--space-md) 0;
+            background: var(--bg-app);
+            color: var(--text-muted);
+            font-size: var(--font-size-xs);
+            line-height: var(--line-height);
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            user-select: text;
+            cursor: text;
+        }
+
         .response-container {
             flex: 1;
             overflow-y: auto;
@@ -498,6 +514,7 @@ export class AssistantView extends LitElement {
 
     static properties = {
         responses: { type: Array },
+        responseQuestions: { type: Array },
         currentResponseIndex: { type: Number },
         selectedProfile: { type: String },
         onSendText: { type: Function },
@@ -508,6 +525,7 @@ export class AssistantView extends LitElement {
     constructor() {
         super();
         this.responses = [];
+        this.responseQuestions = [];
         this.currentResponseIndex = -1;
         this.selectedProfile = 'interview';
         this.onSendText = () => {};
@@ -842,8 +860,11 @@ export class AssistantView extends LitElement {
 
     render() {
         const hasMultipleResponses = this.responses.length > 1;
+        // Plain text from speech or the keyboard: rendered as text, never as HTML
+        const question = this.responseQuestions?.[this.currentResponseIndex] || '';
 
         return html`
+            ${question ? html`<div class="response-question" title=${question}>${question}</div>` : ''}
             <div class="response-container" id="responseContainer"></div>
 
             ${

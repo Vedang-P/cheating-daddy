@@ -180,6 +180,18 @@ function normalizeWhisperModel(modelName) {
     return legacyModels[modelName] || modelName || 'tiny.en';
 }
 
+// Whether Whisper can start without downloading anything first (the Check setup screen asks)
+function isWhisperDownloaded(modelName) {
+    const model = WHISPER_MODELS[normalizeWhisperModel(modelName)];
+    if (!model) return false;
+    try {
+        const binary = path.join(getBinariesDirectory(), getPlatformReleases().whisper.filename);
+        return fs.existsSync(binary) && fs.existsSync(path.join(getModelsDirectory(), 'whisper', model.filename));
+    } catch {
+        return false; // no Whisper build for this computer
+    }
+}
+
 async function ensureWhisperModel(modelName, onProgress, signal) {
     const normalizedModel = normalizeWhisperModel(modelName);
     const model = WHISPER_MODELS[normalizedModel];
@@ -385,6 +397,8 @@ module.exports = {
     ensureWhisperModel,
     getAvailablePort,
     getModelsDirectory,
+    isWhisperDownloaded,
+    normalizeWhisperModel,
     startNativeServer,
     stopNativeServer,
     waitForServer,

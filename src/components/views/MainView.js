@@ -722,6 +722,18 @@ export class MainView extends LitElement {
             cursor: text;
         }
 
+        .start-error-action {
+            display: block;
+            margin-top: 6px;
+            padding: 0;
+            border: none;
+            background: none;
+            color: var(--text-secondary);
+            font: inherit;
+            text-decoration: underline;
+            cursor: pointer;
+        }
+
         .provider-status {
             display: flex;
             align-items: flex-start;
@@ -768,6 +780,7 @@ export class MainView extends LitElement {
     static properties = {
         onStart: { type: Function },
         onExternalLink: { type: Function },
+        onCheckSetup: { type: Function },
         selectedProfile: { type: String },
         onProfileChange: { type: Function },
         isInitializing: { type: Boolean },
@@ -1265,7 +1278,14 @@ export class MainView extends LitElement {
                       `
                     : ''
             }
-            ${this.startError ? html`<div class="start-error" role="alert">${this.startError}</div>` : ''}
+            ${
+                this.startError
+                    ? html`<div class="start-error" role="alert">
+                          ${this.startError}
+                          <button class="start-error-action" @click=${() => this.onCheckSetup?.()}>Check setup</button>
+                      </div>`
+                    : ''
+            }
         `;
     }
 
@@ -1298,6 +1318,7 @@ export class MainView extends LitElement {
                 ${modes
                     .filter(([mode]) => mode !== this._mode)
                     .map(([mode, label]) => html`<button class="mode-link" @click=${() => this._saveMode(mode)}>${label}</button>`)}
+                <button class="mode-link" @click=${() => this.onCheckSetup?.()}>Check setup</button>
             </div>
         `;
     }

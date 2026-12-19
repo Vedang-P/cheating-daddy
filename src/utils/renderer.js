@@ -155,6 +155,13 @@ const claude = {
     models: () => ipcRenderer.invoke('claude:models'),
 };
 
+// The Check setup screen
+const setup = {
+    check: part => ipcRenderer.invoke('setup:check', part),
+    askMicrophone: () => ipcRenderer.invoke('setup:ask-microphone'),
+    openSettings: pane => ipcRenderer.invoke('setup:open-settings', pane),
+};
+
 async function initializeLocal(profile = 'interview') {
     const prefs = await storage.getPreferences();
     const localLlmModel = prefs.localLlmModel || 'unsloth/Qwen3.5-4B-GGUF:Q4_K_M';
@@ -1002,6 +1009,7 @@ const cheatingDaddy = {
     initializeClaude,
     listOpencodeModels,
     claude,
+    setup,
     cancelLocalInitialization,
     startCapture,
     stopCapture,
