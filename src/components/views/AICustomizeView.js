@@ -1,6 +1,11 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
 import { unifiedPageStyles } from './sharedPageStyles.js';
 
+const styleOptions = {
+    answerLength: { label: 'Answer length', choices: { concise: 'Concise', normal: 'Normal', detailed: 'Detailed' }, fallback: 'normal' },
+    answerFormat: { label: 'Answer format', choices: { auto: 'Auto', bullets: 'More bullets', paragraphs: 'Paragraphs' }, fallback: 'auto' },
+};
+
 export class AICustomizeView extends LitElement {
     static styles = [
         unifiedPageStyles,
@@ -33,6 +38,38 @@ export class AICustomizeView extends LitElement {
                 min-height: 125px;
                 user-select: text;
                 cursor: text;
+            }
+            .answer-style {
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+                gap: var(--space-md);
+            }
+            .style-options {
+                display: flex;
+                margin-top: 7px;
+                padding: 3px;
+                border-radius: 9px;
+                background: var(--bg-app);
+                border: 1px solid var(--border);
+            }
+            .style-options button {
+                flex: 1;
+                border: 1px solid transparent;
+                background: transparent;
+                color: var(--text-secondary);
+                padding: 7px 4px;
+            }
+            .style-options button:hover {
+                background: var(--bg-hover);
+                color: var(--text-primary);
+            }
+            .style-options button[aria-pressed='true'] {
+                color: white;
+                background: var(--accent);
+            }
+            .style-help {
+                padding-bottom: var(--space-sm);
+                border-bottom: 1px solid var(--border);
             }
             .resume-actions {
                 display: flex;
@@ -80,6 +117,8 @@ export class AICustomizeView extends LitElement {
     static properties = {
         selectedProfile: { type: String },
         onProfileChange: { type: Function },
+        _styleChoices: { state: true },
+        _styleError: { state: true },
         _context: { state: true },
         _resume: { state: true },
         _draft: { state: true },
@@ -91,6 +130,8 @@ export class AICustomizeView extends LitElement {
         super();
         this.selectedProfile = 'interview';
         this.onProfileChange = () => {};
+        this._styleChoices = null;
+        this._styleError = '';
         this._context = '';
         this._resume = '';
         this._draft = null;
@@ -102,12 +143,65 @@ export class AICustomizeView extends LitElement {
     async _loadFromStorage() {
         try {
             const prefs = await cheatingDaddy.storage.getPreferences();
+            this._styleChoices = {};
+            for (const [key, option] of Object.entries(styleOptions)) {
+                this._styleChoices[key] = Object.hasOwn(option.choices, prefs[key]) ? prefs[key] : option.fallback;
+            }
             this._context = prefs.customPrompt || '';
             this._resume = prefs.resumeText || '';
             this.requestUpdate();
         } catch (error) {
+            this._styleError = 'Unable to load your answer preferences. Reopen AI Customization to retry.';
             console.error('Error loading AI customize storage:', error);
         }
+    }
+
+    async _saveStyle(key, choice) {
+        if (!this._styleChoices || this._styleChoices[key] === choice) return;
+        this._styleError = '';
+        const previous = this._styleChoices[key];
+        this._styleChoices = { ...this._styleChoices, [key]: choice };
+        try {
+            const result = await cheatingDaddy.storage.updatePreference(key, choice);
+            if (!result.success) throw new Error();
+        } catch {
+            if (this._styleChoices[key] === choice) {
+                this._styleChoices = { ...this._styleChoices, [key]: previous };
+                this._styleError = 'Could not save that preference. Please try again.';
+            }
+        }
+    }
+
+    _renderStyle() {
+        return html`
+            <div class="answer-style">
+                ${Object.entries(styleOptions).map(
+                    ([key, option]) => html`
+                        <div>
+                            <div class="form-label" id=${key}>${option.label}</div>
+                            <div role="group" aria-labelledby=${key} class="style-options">
+                                ${Object.entries(option.choices).map(
+                                    ([choice, label]) => html`
+                                        <button
+                                            type="button"
+                                            ?disabled=${!this._styleChoices}
+                                            aria-pressed=${String((this._styleChoices?.[key] ?? option.fallback) === choice)}
+                                            @click=${() => this._saveStyle(key, choice)}
+                                        >
+                                            ${label}
+                                        </button>
+                                    `
+                                )}
+                            </div>
+                        </div>
+                    `
+                )}
+            </div>
+            <div class="form-help style-help">
+                Applies to all profiles starting with your next session. Ask for a different style in any question to override it once.
+            </div>
+            ${this._styleError ? html`<div role="alert" class="danger form-help">${this._styleError}</div>` : ''}
+        `;
     }
 
     _handleProfileChange(e) {
@@ -248,7 +342,7 @@ export class AICustomizeView extends LitElement {
                                     ${profiles.map(profile => html`<option value=${profile.value}>${profile.label}</option>`)}
                                 </select>
                             </div>
-                            ${this._renderResume()}
+                            ${this._renderStyle()} ${this._renderResume()}
                             <div class="form-group vertical">
                                 <label class="form-label">Custom Instructions</label>
                                 <textarea
@@ -258,7 +352,7 @@ export class AICustomizeView extends LitElement {
                                     .value=${this._context}
                                     @input=${e => this._saveContext(e.target.value)}
                                 ></textarea>
-                                <div class="form-help">Sent as context at session start. Keep it short.</div>
+                                <div class="form-help">Add preferences such as “Include a worked example” or “Use numbered steps.”</div>
                             </div>
                         </div>
                     </section>

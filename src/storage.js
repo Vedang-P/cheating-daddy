@@ -16,6 +16,8 @@ const PROVIDER_MODES = ['opencode', 'claude', 'local'];
 
 const DEFAULT_PREFERENCES = {
     customPrompt: '',
+    answerLength: 'normal',
+    answerFormat: 'auto',
     providerMode: 'opencode',
     selectedProfile: 'interview',
     selectedImageQuality: 'medium',

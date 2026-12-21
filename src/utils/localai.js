@@ -710,7 +710,8 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         controller = new AbortController();
         initializationController = controller;
         llamaCacheSnapshot = getDirectoryEntries(path.join(getModelsDirectory(), 'llama'));
-        currentSystemPrompt = getSystemPrompt(profile, withResume(customPrompt, getPreferences().resumeText), false);
+        const prefs = getPreferences();
+        currentSystemPrompt = getSystemPrompt(profile, withResume(customPrompt, prefs.resumeText), prefs);
         // With both sides heard, questions arrive as labelled lines ("Them: ...", "Me: ...")
         if (speakerSetup(options.audioMode).bothSides) currentSystemPrompt += `\n\n${SPEAKER_NOTE}`;
         llamaModel = usesLlama ? model : null;
