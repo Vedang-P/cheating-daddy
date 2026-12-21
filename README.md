@@ -19,6 +19,16 @@ This is our own version of [Cheating Daddy](https://github.com/sohzm/cheating-da
     - Claude Code runs with no tools, settings files, hooks or MCP servers, and never receives another program's Claude credentials.
 - **Faster**: streamed answers are batched before they are redrawn, microphone audio is sent as raw bytes instead of base64, and long questions are transcribed in 25-second pieces.
 
+## Screen updates and resume context
+
+In a live session, **Auto screenshots** starts off. Turn it on to check the screen every five seconds. Changed frames go to the selected model when it is free. Automatic answers appear after completion so the app can filter duplicates. Manual screenshots still stream. Click-through starts on for the session body. Use the top bar or Cmd+M to turn it off.
+
+In **AI Customization**, choose **Upload resume**, review the text, remove any private details, then choose **Use resume**. The app stores the extracted text in local preferences and includes it with factual instructions in every new session across all profiles. Your own instructions stay separate. Choose **Review → Remove resume** to stop including it in future sessions. Earlier answers may still include details from the resume.
+
+Import supports text PDFs via Poppler (`brew install poppler`), DOCX and RTF via macOS, and UTF-8 TXT or Markdown. Files can be up to 10 MB. Review and shorten text over 20,000 characters before saving. Image-only PDFs need OCR first.
+
+Run `npx electron scripts/auto-screen-smoke.js` on a configured Mac to test generated screenshots and a fictional PDF with DeepSeek Free. This uses live OpenCode quota.
+
 ## Requirements
 
 - macOS on Apple Silicon, and Node.js 22 with npm to build.

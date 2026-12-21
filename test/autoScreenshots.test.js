@@ -67,3 +67,39 @@ test('capture errors stop the timer and surface once', async () => {
     assert.deepEqual(auto.errors, ['No screen']);
     assert.equal(auto.timers.size, 0);
 });
+
+const { sameFrame, answerKey } = require('../src/utils/autoScreenshots');
+
+test('screen comparison ignores pixel noise, but detects local changes and resizes', () => {
+    const frame = { width: 100, height: 100, data: new Uint8ClampedArray(40000) };
+    const next = { ...frame, data: new Uint8ClampedArray(40000).fill(3) };
+    assert.equal(sameFrame(null, frame), false);
+    assert.equal(sameFrame(frame, next), true);
+    next.data.fill(255, 2000, 2040);
+    assert.equal(sameFrame(frame, next), false);
+    assert.equal(sameFrame(frame, { ...frame, width: 50 }), false);
+});
+
+test('automatic reply keys ignore presentation differences but preserve numeric answers', () => {
+    assert.equal(answerKey('<p><b>481</b></p>'), answerKey('**481**.'));
+    assert.notEqual(answerKey('481'), answerKey('518'));
+    assert.equal(answerKey('**NO_CHANGE**'), 'NO_CHANGE');
+});
+
+test('busy ticks do not advance the frame baseline and a new session starts clean', async () => {
+    const frames = [];
+    const auto = setup(async (_prompt, _active, { previous }) => {
+        frames.push(previous);
+        if (frames.length === 2) return undefined;
+        return 'accepted';
+    });
+    auto.start();
+    const [tick] = auto.timers;
+    await tick();
+    await tick();
+    await tick();
+    auto.stop();
+    auto.start();
+    await [...auto.timers][0]();
+    assert.deepEqual(frames, [null, 'accepted', 'accepted', null]);
+});

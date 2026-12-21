@@ -400,7 +400,16 @@ class OpencodeService {
                     case 'session.idle': {
                         if (!started && event.type === 'session.idle') break; // idle before this question started
                         const text = answer();
-                        if (text) return { text, inputTokens: 0 };
+                        if (text) {
+                            // This service omits token counts. Use a per-session estimate for the
+                            // context rotation threshold only, never for billing or quota reporting.
+                            const state = this.sessions.get(sessionId);
+                            const prior = state?.estimatedTokens ?? Math.ceil((input.system?.length || 0) / 4);
+                            const added = Math.ceil(((input.text?.length || 0) + text.length) / 4) + (input.image ? 1200 : 0);
+                            const inputTokens = prior + added;
+                            if (state) state.estimatedTokens = inputTokens;
+                            return { text, inputTokens };
+                        }
                         if (lastError) throw new OpencodeError(isFreeLimit(lastError) ? 'free_limit' : 'model', describeServiceError(lastError));
                         throw new OpencodeError('empty', 'OpenCode returned an empty answer.');
                     }

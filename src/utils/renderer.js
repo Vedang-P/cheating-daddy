@@ -456,17 +456,18 @@ function failScreenshot(message) {
 
 async function captureManualScreenshot(imageQuality = null) {
     try {
-        await captureScreenshot(MANUAL_SCREENSHOT_PROMPT, () => true, imageQuality);
+        await captureScreenshot(MANUAL_SCREENSHOT_PROMPT, () => true, { imageQuality });
     } catch (error) {
         failScreenshot(error.message);
     }
 }
 
-const autoScreenshots = require('./utils/autoScreenshots').createAutoScreenshots(captureScreenshot, error => {
+const { createAutoScreenshots, sameFrame } = require('./utils/autoScreenshots');
+const autoScreenshots = createAutoScreenshots(captureScreenshot, error => {
     cheatingDaddy.element().autoScreenshotsStopped(error.message);
 });
 
-async function captureScreenshot(prompt, active, imageQuality = null) {
+async function captureScreenshot(prompt, active, { imageQuality, automatic = false, previous }) {
     const generation = captureGeneration;
     const current = () => generation === captureGeneration && active();
     const quality = imageQuality || currentImageQuality;
@@ -521,6 +522,8 @@ async function captureScreenshot(prompt, active, imageQuality = null) {
     offscreenCanvas.height = destH;
     offscreenContext.drawImage(hiddenVideo, 0, 0, destW, destH);
 
+    const frame = automatic ? offscreenContext.getImageData(0, 0, destW, destH) : null;
+    if (automatic && sameFrame(previous, frame)) return;
     let qualityValue;
     switch (quality) {
         case 'high':
@@ -542,8 +545,9 @@ async function captureScreenshot(prompt, active, imageQuality = null) {
     const data = Buffer.from(await blob.arrayBuffer()).toString('base64');
     if (!current()) return;
     if (!data) throw new Error('The picture came out empty.');
-    const result = await ipcRenderer.invoke('send-image-content', { data, prompt });
+    const result = await ipcRenderer.invoke('send-image-content', { data, prompt, automatic });
     if (current() && !result.success) throw new Error(result.error);
+    if (!result.busy) return frame;
 }
 
 // Expose functions to global scope for external access
@@ -988,6 +992,8 @@ const cheatingDaddy = {
     stopCapture,
     sendTextMessage,
     handleShortcut,
+
+    selectResume: () => ipcRenderer.invoke('resume:select'),
 
     // Storage API
     storage,

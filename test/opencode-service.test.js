@@ -156,7 +156,8 @@ test('a question streams its answer through the service, with every tool asking 
             },
             { onText: text => seen.push(text) }
         );
-        assert.deepEqual(result, { text: 'Hello world', inputTokens: 0 });
+        assert.equal(result.text, 'Hello world');
+        assert.ok(result.inputTokens >= 1200, 'the screenshot counts toward context rotation');
         assert.deepEqual(seen, ['Hello', 'Hello world']);
 
         const created = fake.requests.find(r => r.method === 'POST' && r.path === '/api/session');
@@ -172,6 +173,8 @@ test('a question streams its answer through the service, with every tool asking 
         assert.deepEqual(prompt.body.files, [{ uri: 'data:image/jpeg;base64,QUJD', name: 'screenshot.jpg', source: { type: 'inline' } }]);
         const events = fake.requests.find(r => r.path === '/api/event');
         assert.ok(events.query.getAll('types').includes('session.text.delta'));
+        const next = await fake.service.prompt(sessionId, { text: 'More' });
+        assert.ok(next.inputTokens > result.inputTokens, 'successive turns accumulate');
     } finally {
         await fake.close();
     }

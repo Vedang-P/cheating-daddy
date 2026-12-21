@@ -2,7 +2,7 @@ if (require('electron-squirrel-startup')) {
     process.exit(0);
 }
 
-const { app, BrowserWindow, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const { createWindow, updateGlobalShortcuts, setupWindowIpcHandlers } = require('./utils/window');
 const { setupAssistantIpcHandlers, stopMacOSAudioCapture, closeActiveSession, sendToRenderer } = require('./utils/assistant');
 const { stopOpencodeServer } = require('./utils/opencode');
@@ -139,7 +139,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:update-preference', async (event, key, value) => {
         try {
-            storage.updatePreference(key, value);
+            if (!storage.updatePreference(key, value)) return { success: false, error: 'Unable to save preferences.' };
             return { success: true };
         } catch (error) {
             console.error('Error updating preference:', error);
@@ -229,6 +229,11 @@ function setupStorageIpcHandlers() {
 }
 
 function setupGeneralIpcHandlers() {
+    ipcMain.handle('resume:select', event => {
+        if (!mainWindow || event.sender !== mainWindow.webContents) return { canceled: true };
+        return require('./utils/resume').selectResume(dialog, mainWindow);
+    });
+
     ipcMain.handle('get-app-version', async () => {
         return app.getVersion();
     });

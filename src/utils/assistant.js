@@ -466,7 +466,7 @@ function setupAssistantIpcHandlers() {
             }
 
             const prompt = cleanText(payload?.prompt) || 'Help me with what is on this screen.';
-            return await getLocalAi().sendLocalImage(data, prompt);
+            return await getLocalAi().sendLocalImage(data, prompt, payload.automatic === true);
         } catch (error) {
             console.error('Error sending image:', error);
             return { success: false, error: error.message };

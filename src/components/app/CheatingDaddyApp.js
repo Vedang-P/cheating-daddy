@@ -1018,10 +1018,10 @@ export class CheatingDaddyApp extends LitElement {
                     <button
                         class="live-switch auto"
                         aria-pressed=${String(this._autoScreenshots)}
-                        title="Send a screenshot to the selected model every 5 seconds during this session"
+                        title="Check every 5 seconds and send changed screens to the selected model when idle"
                         @click=${this.toggleAutoScreenshots}
                     >
-                        ${this._autoScreenshots ? '● Sending screen · 5s' : 'Auto screenshots · Off'}
+                        ${this._autoScreenshots ? '● Auto screen · 5s' : 'Auto screenshots · Off'}
                     </button>
                     <span class="live-bar-text clickable" @click=${() => this.handleHideToggle()}>[hide]</span>
                 </div>

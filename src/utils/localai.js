@@ -1,3 +1,4 @@
+const { answerKey } = require('./autoScreenshots');
 const fs = require('fs');
 const path = require('path');
 const { getSystemPrompt } = require('./prompts');
@@ -6,7 +7,8 @@ const { pickVariant } = require('./opencode');
 const { connectOpencode } = require('./opencode-service');
 const claudeCode = require('./claude');
 const { SPEAKER_NOTE, TurnAssembler, speakerSetup } = require('./turns');
-const { getConfigDir } = require('../storage');
+const { withResume } = require('./resume');
+const { getConfigDir, getPreferences } = require('../storage');
 const {
     ensureNativeBinary,
     ensureLlamaModel,
@@ -757,7 +759,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         controller = new AbortController();
         initializationController = controller;
         llamaCacheSnapshot = getDirectoryEntries(path.join(getModelsDirectory(), 'llama'));
-        currentSystemPrompt = getSystemPrompt(profile, customPrompt, false);
+        currentSystemPrompt = getSystemPrompt(profile, withResume(customPrompt, getPreferences().resumeText), false);
         // With both sides heard, questions arrive as labelled lines ("Them: ...", "Me: ...")
         if (speakerSetup(options.audioMode).bothSides) currentSystemPrompt += `\n\n${SPEAKER_NOTE}`;
         llamaModel = usesLlama ? model : null;
@@ -912,29 +914,34 @@ async function sendLocalText(text) {
     return { success: true };
 }
 
-async function sendLocalImage(base64Data, prompt) {
+async function sendLocalImage(base64Data, prompt, automatic = false) {
     if (!hasActiveLlm()) {
         return { success: false, error: 'No active session' };
     }
 
     try {
-        return await runInOrder(() => answerImage(base64Data, prompt));
+        // Automatic frames must not queue behind a manual question or speech.
+        if (automatic && answerTracker.inFlight) return { success: true, busy: true };
+        return await runInOrder(() => answerImage(base64Data, prompt, automatic));
     } catch (error) {
         return { success: false, error: error.name === 'AbortError' ? 'The session ended' : error.message };
     }
 }
 
-async function answerImage(base64Data, prompt) {
+async function answerImage(base64Data, prompt, automatic) {
+    const tracker = answerTracker;
     const label = backendLabel();
     const model = { opencode: opencode?.model, claude: claude?.model }[llmBackend] || llamaModel;
-    const emitter = createResponseEmitter('Screenshot');
+    // Buffer automatic replies until we know they are new. Manual requests still stream.
+    const emitter = createResponseEmitter(automatic ? 'Auto screenshot' : 'Screenshot');
+    const stream = automatic ? { push() {} } : emitter;
     let historyEntry = null;
 
     try {
         sendToRenderer('update-status', 'Analyzing image...');
         let answer;
         if (llmBackend === 'opencode') {
-            answer = await askOpencode({ text: prompt, image: { base64: base64Data, mime: 'image/jpeg', filename: 'screenshot.jpg' } }, emitter);
+            answer = await askOpencode({ text: prompt, image: { base64: base64Data, mime: 'image/jpeg', filename: 'screenshot.jpg' } }, stream);
         } else if (llmBackend === 'claude') {
             answer = await askClaude(
                 [
@@ -942,7 +949,7 @@ async function answerImage(base64Data, prompt) {
                     { type: 'text', text: prompt },
                 ],
                 `${prompt} [screenshot]`,
-                emitter
+                stream
             );
         } else {
             // History keeps the question only; the screenshot itself goes with this request alone
@@ -961,11 +968,19 @@ async function answerImage(base64Data, prompt) {
                 ...localConversationHistory.slice(0, -1),
                 userMessage,
             ];
-            answer = await requestLlama(messages, emitter.push);
-            if (answer.trim()) {
-                localConversationHistory.push({ role: 'assistant', content: answer.trim() });
-            }
+            answer = await requestLlama(messages, stream.push);
         }
+        if (tracker !== answerTracker) return { success: false, error: 'The session ended' };
+        if (automatic) {
+            const key = answerKey(answer);
+            if (!key || key === 'NO_CHANGE' || key === tracker.lastAutoAnswer) {
+                if (historyEntry) removeFromHistory(historyEntry);
+                sendToRenderer('update-status', 'Listening...');
+                return { success: true, suppressed: true, model };
+            }
+            tracker.lastAutoAnswer = key;
+        }
+        if (historyEntry && answer.trim()) localConversationHistory.push({ role: 'assistant', content: answer.trim() });
 
         emitter.finish(answer);
         if (answer.trim()) {
