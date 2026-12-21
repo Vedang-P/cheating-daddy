@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('path');
 
 // A stand-in for Electron, so window.js can run here: it records shortcuts, IPC handlers and window calls
+let cursor = { x: 200, y: 300 };
 const shortcuts = new Map();
 const ipcHandlers = new Map();
 const fakeElectron = {
@@ -15,16 +16,17 @@ const fakeElectron = {
         isRegistered: accelerator => shortcuts.has(accelerator),
     },
     ipcMain: { on: (channel, handler) => ipcHandlers.set(channel, handler), handle: (channel, handler) => ipcHandlers.set(channel, handler) },
-    screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1440, height: 900 } }) },
+    screen: { getCursorScreenPoint: () => cursor, getPrimaryDisplay: () => ({ workAreaSize: { width: 1440, height: 900 } }) },
 };
 const windowModule = path.join(__dirname, '../src/utils/window.js');
 const electronPath = require.resolve('electron', { paths: [path.dirname(windowModule)] });
 require.cache[electronPath] = { id: electronPath, filename: electronPath, loaded: true, exports: fakeElectron };
 const { getDefaultKeybinds, setupWindowIpcHandlers, updateGlobalShortcuts } = require(windowModule);
 
-test('click-through only works during a session, and Home always takes clicks again', () => {
+test('click-through only works during a session, and Home always takes clicks again', async t => {
     const calls = [];
     const window = {
+        getContentBounds: () => ({ x: 100, y: 100, width: 700 }),
         isDestroyed: () => false,
         setIgnoreMouseEvents: (...args) => calls.push(['ignoreMouse', ...args]),
         setAlwaysOnTop: () => {},
@@ -49,12 +51,22 @@ test('click-through only works during a session, and Home always takes clicks ag
     viewChanged('assistant');
     assert.equal(shortcuts.has(toggle), true, 'registered when a session goes live');
     const handler = shortcuts.get(toggle);
-    handler();
+    t.after(() => viewChanged('main'));
     assert.deepEqual(calls.slice(-2), [
-        ['ignoreMouse', true, { forward: true }],
+        ['ignoreMouse', true],
         ['click-through-toggled', true],
     ]);
 
+    cursor = { x: 200, y: 125 };
+    await new Promise(resolve => setTimeout(resolve, 70));
+    assert.deepEqual(calls.at(-1), ['ignoreMouse', false], 'the bar stays draggable');
+    cursor.y = 300;
+    await new Promise(resolve => setTimeout(resolve, 70));
+    assert.deepEqual(calls.at(-1), ['ignoreMouse', true]);
+    handler();
+    assert.deepEqual(calls.at(-1), ['click-through-toggled', false]);
+    ipcHandlers.get('toggle-click-through')({ sender: window.webContents });
+    assert.deepEqual(calls.at(-1), ['click-through-toggled', true]);
     viewChanged('main');
     assert.equal(shortcuts.has(toggle), false, 'released when the session ends');
     assert.deepEqual(calls.slice(-2), [

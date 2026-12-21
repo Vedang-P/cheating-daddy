@@ -2,7 +2,7 @@ const { BrowserWindow, globalShortcut, ipcMain, screen } = require('electron');
 const path = require('node:path');
 const storage = require('../storage');
 
-let mouseEventsIgnored = false;
+let clickThroughEnabled = false;
 // Click-through lets clicks pass through the window to the app behind it. It is only for the live view over a
 // call: its shortcut (Cmd+M, which is also macOS's Minimize) is registered only during a session, and a session
 // always ends with click-through off. Before, Cmd+M toggled it anywhere, so Home could quietly stop taking clicks:
@@ -10,10 +10,25 @@ let mouseEventsIgnored = false;
 let liveMode = false;
 const clickThrough = { keybind: null, handler: null, registered: false };
 
+// Native drag regions consume renderer mouse events. Hit-test in screen coordinates
+// while click-through is enabled so the title bar remains reachable from either side.
+let pointerTimer;
 function setClickThrough(mainWindow, enabled) {
-    mouseEventsIgnored = enabled;
+    clearInterval(pointerTimer);
+    clickThroughEnabled = enabled;
+    let ignored;
+    const refresh = () => {
+        const { x, y } = screen.getCursorScreenPoint();
+        const bounds = mainWindow.getContentBounds();
+        // 50px live bar plus the app shell's 1px margin and 2px border.
+        const overBar = x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + 53;
+        if (ignored === !overBar) return;
+        ignored = !overBar;
+        mainWindow.setIgnoreMouseEvents(ignored);
+    };
     if (enabled) {
-        mainWindow.setIgnoreMouseEvents(true, { forward: true });
+        refresh();
+        pointerTimer = setInterval(refresh, 32);
     } else {
         mainWindow.setIgnoreMouseEvents(false);
     }
@@ -43,7 +58,7 @@ function createWindow(sendToRenderer, endSession) {
     let windowHeight = DEFAULT_MAIN_WINDOW_SIZE.height;
 
     // A new window always starts on Home, with mouse events enabled
-    mouseEventsIgnored = false;
+    clickThroughEnabled = false;
     liveMode = false;
 
     const mainWindow = new BrowserWindow({
@@ -142,7 +157,10 @@ function createWindow(sendToRenderer, endSession) {
 
     // The shortcuts act on this window. On macOS the app outlives it, so release them with it;
     // the next window registers them again.
-    mainWindow.on('closed', () => globalShortcut.unregisterAll());
+    mainWindow.on('closed', () => {
+        clearInterval(pointerTimer);
+        globalShortcut.unregisterAll();
+    });
 
     return mainWindow;
 }
@@ -229,7 +247,7 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, endSession)
     // The click-through shortcut is registered only while a session is live (see registerClickThroughShortcut)
     clickThrough.keybind = keybinds.toggleClickThrough || null;
     clickThrough.handler = () => {
-        if (liveMode) setClickThrough(mainWindow, !mouseEventsIgnored);
+        if (liveMode) setClickThrough(mainWindow, !clickThroughEnabled);
     };
     clickThrough.registered = false; // unregisterAll above removed it
     registerClickThroughShortcut();
@@ -340,17 +358,24 @@ function setupWindowIpcHandlers(getWindow) {
         const mainWindow = getWindow();
         if (mainWindow && !mainWindow.isDestroyed()) {
             const isLiveMode = view === 'assistant';
+            const entering = isLiveMode && !liveMode;
             liveMode = isLiveMode;
 
             // The window stays on top everywhere in every view (see createWindow); only click-through follows the view
             if (isLiveMode) {
                 registerClickThroughShortcut();
+                if (entering) setClickThrough(mainWindow, true);
             } else {
                 // Home always takes clicks, and Cmd+M goes back to macOS (Minimize)
                 unregisterClickThroughShortcut();
                 setClickThrough(mainWindow, false);
             }
         }
+    });
+
+    ipcMain.on('toggle-click-through', event => {
+        const win = getWindow();
+        if (liveMode && win && !win.isDestroyed() && event.sender === win.webContents) clickThrough.handler?.();
     });
 
     ipcMain.handle('window-minimize', () => {

@@ -49,8 +49,19 @@ export class CheatingDaddyApp extends LitElement {
             z-index: 9999;
             display: flex;
             align-items: center;
-            height: 38px;
-            background: transparent;
+            -webkit-app-region: drag;
+        }
+
+        .top-drag-bar,
+        .live-bar {
+            height: 50px;
+            flex-shrink: 0;
+            background: linear-gradient(#27292e, #1c1e22);
+            border-bottom: 1px solid #45484f;
+        }
+
+        .top-drag-bar:not(.hidden) ~ .content {
+            padding-top: 47px;
         }
 
         .drag-region {
@@ -69,10 +80,10 @@ export class CheatingDaddyApp extends LitElement {
             gap: 8px;
             padding: 0 var(--space-md);
             height: 100%;
-            -webkit-app-region: no-drag;
         }
 
         .traffic-light {
+            -webkit-app-region: no-drag;
             width: 12px;
             height: 12px;
             border-radius: 50%;
@@ -105,7 +116,7 @@ export class CheatingDaddyApp extends LitElement {
             border-right: 1px solid var(--border);
             display: flex;
             flex-direction: column;
-            padding: 42px 0 var(--space-md) 0;
+            padding: 55px 0 var(--space-md) 0;
             transition:
                 width var(--transition),
                 min-width var(--transition),
@@ -289,17 +300,40 @@ export class CheatingDaddyApp extends LitElement {
             align-items: center;
             justify-content: space-between;
             padding: 0 var(--space-md);
-            background: var(--bg-surface);
-            border-bottom: 1px solid var(--border);
-            height: 36px;
+            gap: var(--space-md);
             -webkit-app-region: drag;
         }
 
-        .live-bar-left {
-            display: flex;
-            align-items: center;
+        .live-bar button,
+        .live-bar-text.clickable {
             -webkit-app-region: no-drag;
-            z-index: 1;
+            cursor: pointer;
+        }
+
+        .live-switch {
+            color: #d4d6db;
+            border: 1px solid #50535a;
+            border-radius: 7px;
+            background: #181a1e;
+            padding: 6px 10px;
+            font-size: 12px;
+            white-space: nowrap;
+        }
+
+        .live-switch[aria-pressed='true'] {
+            background: #193656;
+            border-color: #4677ac;
+            color: #d2e8ff;
+        }
+
+        .live-switch.auto[aria-pressed='true'] {
+            background: #542b21;
+            border-color: #d58262;
+            color: #ffe1cf;
+        }
+
+        .live-switch:hover {
+            filter: brightness(1.25);
         }
 
         .live-bar-back {
@@ -325,22 +359,24 @@ export class CheatingDaddyApp extends LitElement {
         }
 
         .live-bar-center {
-            position: absolute;
-            left: 50%;
-            transform: translateX(-50%);
-            font-size: var(--font-size-xs);
-            color: var(--text-muted);
+            font-size: 13px;
+            color: var(--text-primary);
             font-weight: var(--font-weight-medium);
             white-space: nowrap;
-            pointer-events: none;
         }
 
         .live-bar-right {
             display: flex;
+            flex: 1;
+            min-width: 0;
             align-items: center;
-            gap: var(--space-md);
-            -webkit-app-region: no-drag;
-            z-index: 1;
+            justify-content: flex-end;
+            gap: 12px;
+        }
+
+        .live-status {
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .live-bar-text {
@@ -413,6 +449,7 @@ export class CheatingDaddyApp extends LitElement {
         layoutMode: { type: String },
         _viewInstances: { type: Object, state: true },
         _isClickThrough: { state: true },
+        _autoScreenshots: { state: true },
         _awaitingNewResponse: { state: true },
         shouldAnimateResponse: { type: Boolean },
         _storageLoaded: { state: true },
@@ -438,6 +475,7 @@ export class CheatingDaddyApp extends LitElement {
         this.currentResponseIndex = -1;
         this._viewInstances = new Map();
         this._isClickThrough = false;
+        this._autoScreenshots = false;
         this._awaitingNewResponse = false;
         this._currentResponseIsComplete = true;
         this.shouldAnimateResponse = false;
@@ -514,6 +552,7 @@ export class CheatingDaddyApp extends LitElement {
 
     disconnectedCallback() {
         super.disconnectedCallback();
+        if (this._autoScreenshots) this.toggleAutoScreenshots();
         this._stopTimer();
         if (window.require) {
             const { ipcRenderer } = window.require('electron');
@@ -599,6 +638,7 @@ export class CheatingDaddyApp extends LitElement {
 
     async handleClose() {
         if (this.currentView === 'assistant') {
+            this._autoScreenshots = false;
             cheatingDaddy.stopCapture();
             if (window.require) {
                 const { ipcRenderer } = window.require('electron');
@@ -721,6 +761,7 @@ export class CheatingDaddyApp extends LitElement {
 
         if (changedProperties.has('currentView') && window.require) {
             const { ipcRenderer } = window.require('electron');
+            if (!this._isLiveMode() && this._autoScreenshots) this.toggleAutoScreenshots();
             ipcRenderer.send('view-changed', this.currentView);
         }
     }
@@ -925,6 +966,18 @@ export class CheatingDaddyApp extends LitElement {
         `;
     }
 
+    toggleAutoScreenshots() {
+        this._autoScreenshots = this._isLiveMode() && !this._autoScreenshots;
+        this.setCaptureProblem('auto', '');
+        if (this._autoScreenshots) cheatingDaddy.autoScreenshots.start();
+        else cheatingDaddy.autoScreenshots.stop();
+    }
+
+    autoScreenshotsStopped(message) {
+        this._autoScreenshots = false;
+        this.setCaptureProblem('auto', 'Auto screenshots stopped. ' + message);
+    }
+
     renderLiveBar() {
         if (!this._isLiveMode()) return '';
 
@@ -952,9 +1005,24 @@ export class CheatingDaddyApp extends LitElement {
                 </div>
                 <div class="live-bar-center">${profileLabels[this.selectedProfile] || 'Session'}</div>
                 <div class="live-bar-right">
-                    ${this.statusText ? html`<span class="live-bar-text">${this.statusText}</span>` : ''}
+                    ${this.statusText ? html`<span class="live-bar-text live-status" title=${this.statusText}>${this.statusText}</span>` : ''}
                     <span class="live-bar-text">${this.getElapsedTime()}</span>
-                    ${this._isClickThrough ? html`<span class="live-bar-text">[click through]</span>` : ''}
+                    <button
+                        class="live-switch"
+                        aria-pressed=${String(this._isClickThrough)}
+                        title="Pass clicks below this bar to the window behind"
+                        @click=${() => window.require('electron').ipcRenderer.send('toggle-click-through')}
+                    >
+                        Click-through ${this._isClickThrough ? 'on' : 'off'}
+                    </button>
+                    <button
+                        class="live-switch auto"
+                        aria-pressed=${String(this._autoScreenshots)}
+                        title="Send a screenshot to the selected model every 5 seconds during this session"
+                        @click=${this.toggleAutoScreenshots}
+                    >
+                        ${this._autoScreenshots ? '● Sending screen · 5s' : 'Auto screenshots · Off'}
+                    </button>
                     <span class="live-bar-text clickable" @click=${() => this.handleHideToggle()}>[hide]</span>
                 </div>
             </div>

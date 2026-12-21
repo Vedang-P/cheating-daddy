@@ -262,7 +262,7 @@ async function startMacCapture(audioMode, generation) {
     }
 }
 
-// Screenshots are taken on demand (Analyze Screen or the shortcut), at this quality
+// Manual and scheduled screenshots share the selected quality.
 async function startCapture(imageQuality = 'medium') {
     currentImageQuality = imageQuality;
     const generation = ++captureGeneration;
@@ -388,9 +388,6 @@ async function startCapture(imageQuality = 'medium') {
             hasAudio: mediaStream.getAudioTracks().length > 0,
             videoTrack: mediaStream.getVideoTracks()[0]?.getSettings(),
         });
-
-        // Manual mode only - screenshots captured on demand via shortcut
-        console.log('Manual mode enabled - screenshots will be captured on demand only');
     } catch (err) {
         console.error('Error starting capture:', err);
         cheatingDaddy.setStatus('error');
@@ -458,54 +455,57 @@ function failScreenshot(message) {
 }
 
 async function captureManualScreenshot(imageQuality = null) {
-    console.log('Manual screenshot triggered');
+    try {
+        await captureScreenshot(MANUAL_SCREENSHOT_PROMPT, () => true, imageQuality);
+    } catch (error) {
+        failScreenshot(error.message);
+    }
+}
+
+const autoScreenshots = require('./utils/autoScreenshots').createAutoScreenshots(captureScreenshot, error => {
+    cheatingDaddy.element().autoScreenshotsStopped(error.message);
+});
+
+async function captureScreenshot(prompt, active, imageQuality = null) {
+    const generation = captureGeneration;
+    const current = () => generation === captureGeneration && active();
     const quality = imageQuality || currentImageQuality;
 
     const videoTrack = mediaStream?.getVideoTracks()[0];
     if (!videoTrack || videoTrack.readyState === 'ended') {
-        failScreenshot(
+        throw new Error(
             'screen capture is not running. Check Screen & System Audio Recording in System Settings > Privacy & Security, then restart the app.'
         );
-        return;
     }
 
-    try {
-        // Lazy init of video element. It belongs to one stream, so a new session needs a new one.
-        if (!hiddenVideo || hiddenVideo.srcObject !== mediaStream) {
-            const video = document.createElement('video');
-            video.srcObject = mediaStream;
-            video.muted = true;
-            video.playsInline = true;
-            await video.play();
-            hiddenVideo = video;
+    // Lazy init of video element. It belongs to one stream, so a new session needs a new one.
+    if (!hiddenVideo || hiddenVideo.srcObject !== mediaStream) {
+        const video = document.createElement('video');
+        video.srcObject = mediaStream;
+        video.muted = true;
+        video.playsInline = true;
+        await video.play();
+        if (!current()) return;
+        hiddenVideo = video;
 
-            // Lazy init of canvas, sized below for each capture
-            offscreenCanvas = document.createElement('canvas');
-            offscreenContext = offscreenCanvas.getContext('2d');
-        }
-
-        // The stream runs at 1 frame per second, so the first picture can take a moment
-        if (hiddenVideo.readyState < 2) {
-            await new Promise(resolve => {
-                const timeout = setTimeout(resolve, 3000);
-                hiddenVideo.onloadeddata = () => {
-                    clearTimeout(timeout);
-                    resolve();
-                };
-            });
-        }
-    } catch (error) {
-        failScreenshot(error.message);
-        return;
+        // Lazy init of canvas, sized below for each capture
+        offscreenCanvas = document.createElement('canvas');
+        offscreenContext = offscreenCanvas.getContext('2d');
     }
 
-    // The session may have ended while waiting
-    if (videoTrack.readyState === 'ended') return;
-
-    if (!hiddenVideo || hiddenVideo.readyState < 2) {
-        failScreenshot('no picture has arrived from the screen yet. Try again.');
-        return;
+    // The stream runs at 1 frame per second, so the first picture can take a moment
+    if (hiddenVideo.readyState < 2) {
+        await new Promise(resolve => {
+            const timeout = setTimeout(resolve, 3000);
+            hiddenVideo.onloadeddata = () => {
+                clearTimeout(timeout);
+                resolve();
+            };
+        });
     }
+
+    if (!current() || videoTrack.readyState === 'ended') return;
+    if (!hiddenVideo || hiddenVideo.readyState < 2) throw new Error('No picture has arrived from the screen yet. Try again.');
 
     // Downscale to max 1280px wide for faster transfer — vision models don't need 4K
     const MAX_WIDTH = 1280;
@@ -536,49 +536,21 @@ async function captureManualScreenshot(imageQuality = null) {
             qualityValue = 0.6;
     }
 
-    offscreenCanvas.toBlob(
-        async blob => {
-            if (!blob) {
-                failScreenshot('the picture could not be encoded.');
-                return;
-            }
-
-            const reader = new FileReader();
-            reader.onloadend = async () => {
-                const base64data = reader.result.split(',')[1];
-
-                if (!base64data || base64data.length < 100) {
-                    failScreenshot('the picture came out empty.');
-                    return;
-                }
-
-                console.log(`Sending image: ${destW}x${destH}, ~${Math.round(base64data.length / 1024)}KB`);
-
-                // Send image with prompt to HTTP API (response streams via IPC events)
-                const result = await ipcRenderer.invoke('send-image-content', {
-                    data: base64data,
-                    prompt: MANUAL_SCREENSHOT_PROMPT,
-                });
-
-                if (result.success) {
-                    console.log(`Image response completed from ${result.model}`);
-                    // Response already displayed via streaming events (new-response/update-response)
-                } else {
-                    console.error('Failed to get image response:', result.error);
-                    cheatingDaddy.addNewResponse(`Error: ${escapeHtml(result.error)}`);
-                }
-            };
-            reader.readAsDataURL(blob);
-        },
-        'image/jpeg',
-        qualityValue
-    );
+    const blob = await new Promise(resolve => offscreenCanvas.toBlob(resolve, 'image/jpeg', qualityValue));
+    if (!current()) return;
+    if (!blob) throw new Error('The picture could not be encoded.');
+    const data = Buffer.from(await blob.arrayBuffer()).toString('base64');
+    if (!current()) return;
+    if (!data) throw new Error('The picture came out empty.');
+    const result = await ipcRenderer.invoke('send-image-content', { data, prompt });
+    if (current() && !result.success) throw new Error(result.error);
 }
 
 // Expose functions to global scope for external access
 window.captureManualScreenshot = captureManualScreenshot;
 
 function stopCapture() {
+    autoScreenshots.stop();
     captureGeneration++;
 
     if (audioProcessor) {
@@ -1011,6 +983,7 @@ const cheatingDaddy = {
     claude,
     setup,
     cancelLocalInitialization,
+    autoScreenshots,
     startCapture,
     stopCapture,
     sendTextMessage,
