@@ -1,3 +1,4 @@
+const { createChunkReader } = require('./pcm');
 // Main-process side of a session: conversation history, macOS system audio, and the IPC handlers the window calls.
 // Answers come from localai.js, which runs Whisper for speech and asks OpenCode or a local model.
 const { BrowserWindow, ipcMain, systemPreferences } = require('electron');
@@ -192,7 +193,18 @@ async function startMacOSAudioCapture() {
     const CHANNELS = 2;
     const CHUNK_SIZE = SAMPLE_RATE * BYTES_PER_SAMPLE * CHANNELS * CHUNK_DURATION;
 
-    let audioBuffer = Buffer.alloc(0);
+    const processBytes = createChunkReader(CHUNK_SIZE, chunk => {
+        const monoChunk = CHANNELS === 2 ? convertStereoToMono(chunk) : chunk;
+
+        if (currentProviderMode) {
+            getLocalAi().processLocalAudio(monoChunk, 'system');
+        }
+
+        if (process.env.DEBUG_AUDIO) {
+            console.log(`Processed audio chunk: ${chunk.length} bytes`);
+            saveDebugAudio(monoChunk, 'system_audio');
+        }
+    });
     let diagnostics = ''; // tail of what the helper printed
     let stdoutHead = ''; // the helper prints its permission error to stdout, not stderr, and exits before any audio
     let totalBytes = 0;
@@ -243,28 +255,7 @@ async function startMacOSAudioCapture() {
             }
         }
 
-        audioBuffer = Buffer.concat([audioBuffer, data]);
-
-        while (audioBuffer.length >= CHUNK_SIZE) {
-            const chunk = audioBuffer.slice(0, CHUNK_SIZE);
-            audioBuffer = audioBuffer.slice(CHUNK_SIZE);
-
-            const monoChunk = CHANNELS === 2 ? convertStereoToMono(chunk) : chunk;
-
-            if (currentProviderMode) {
-                getLocalAi().processLocalAudio(monoChunk, 'system');
-            }
-
-            if (process.env.DEBUG_AUDIO) {
-                console.log(`Processed audio chunk: ${chunk.length} bytes`);
-                saveDebugAudio(monoChunk, 'system_audio');
-            }
-        }
-
-        const maxBufferSize = SAMPLE_RATE * BYTES_PER_SAMPLE * 1;
-        if (audioBuffer.length > maxBufferSize) {
-            audioBuffer = audioBuffer.slice(-maxBufferSize);
-        }
+        processBytes(data);
     });
 
     proc.stderr.on('data', data => {

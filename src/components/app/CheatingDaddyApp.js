@@ -579,7 +579,10 @@ export class CheatingDaddyApp extends LitElement {
     _startTimer() {
         this._stopTimer();
         if (this.startTime) {
-            this._timerInterval = setInterval(() => this.requestUpdate(), 1000);
+            this._timerInterval = setInterval(() => {
+                const elapsed = this.shadowRoot.querySelector('.live-elapsed');
+                if (elapsed) elapsed.textContent = this.getElapsedTime();
+            }, 1000);
         }
     }
 
@@ -627,7 +630,8 @@ export class CheatingDaddyApp extends LitElement {
 
     updateCurrentResponse(response) {
         if (this.responses.length > 0) {
-            this.responses = [...this.responses.slice(0, -1), response];
+            if (this.responses.at(-1) === response) return;
+            this.responses = this.responses.with(-1, response);
         } else {
             this.addNewResponse(response);
         }
@@ -695,14 +699,14 @@ export class CheatingDaddyApp extends LitElement {
 
         // The reason for a failure arrives as 'session-start-error' and is shown on the main view
         const initializers = {
-            local: () => cheatingDaddy.initializeLocal(this.selectedProfile),
-            claude: () => cheatingDaddy.initializeClaude(this.selectedProfile),
-            opencode: () => cheatingDaddy.initializeOpencode(this.selectedProfile),
+            local: () => cheatingDaddy.initializeLocal(this.selectedProfile, prefs),
+            claude: () => cheatingDaddy.initializeClaude(this.selectedProfile, prefs),
+            opencode: () => cheatingDaddy.initializeOpencode(this.selectedProfile, prefs),
         };
         const started = await (initializers[prefs.providerMode] || initializers.opencode)();
         if (!started) return;
 
-        cheatingDaddy.startCapture(this.selectedImageQuality);
+        cheatingDaddy.startCapture(this.selectedImageQuality, prefs.audioMode);
         this.responses = [];
         this.responseQuestions = [];
         this.currentResponseIndex = -1;
@@ -1011,7 +1015,7 @@ export class CheatingDaddyApp extends LitElement {
                 <div class="live-bar-center">${profileLabels[this.selectedProfile] || 'Session'}</div>
                 <div class="live-bar-right">
                     ${this.statusText ? html`<span class="live-bar-text live-status" title=${this.statusText}>${this.statusText}</span>` : ''}
-                    <span class="live-bar-text">${this.getElapsedTime()}</span>
+                    <span class="live-bar-text live-elapsed" .textContent=${this.getElapsedTime()}></span>
                     <button
                         class="live-switch"
                         aria-pressed=${String(this._isClickThrough)}

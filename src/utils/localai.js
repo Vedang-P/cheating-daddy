@@ -1,3 +1,4 @@
+const { resample24kTo16k, detectSpeech } = require('./pcm');
 const { answerKey } = require('./autoScreenshots');
 const fs = require('fs');
 const path = require('path');
@@ -53,14 +54,7 @@ const MIN_SPEECH_BYTES = 16000;
 const MAX_OPENCODE_CONTEXT_TOKENS = 64000;
 const OPENCODE_CHECK_TIMEOUT_MS = 45000;
 
-const VAD_MODES = {
-    NORMAL: { energyThreshold: 0.01, speechFramesRequired: 3, silenceFramesRequired: 30 },
-    LOW_BITRATE: { energyThreshold: 0.008, speechFramesRequired: 4, silenceFramesRequired: 35 },
-    AGGRESSIVE: { energyThreshold: 0.015, speechFramesRequired: 2, silenceFramesRequired: 20 },
-    VERY_AGGRESSIVE: { energyThreshold: 0.02, speechFramesRequired: 2, silenceFramesRequired: 15 },
-};
-
-let vadConfig = VAD_MODES.VERY_AGGRESSIVE;
+const VOICE_THRESHOLD = 0.02;
 
 // System audio and the microphone are separate streams. Each keeps its own resampler and speech
 // detector, so speech from one is never spliced into speech from the other.
@@ -76,36 +70,13 @@ function getAudioSource(name) {
             speechBuffers: [],
             speechBytes: 0,
             silenceFrameCount: 0,
-            speechFrameCount: 0,
+            firstVoice: null,
             transcriptions: Promise.resolve(), // this source's speech, transcribed one piece at a time
             pendingTranscriptions: 0,
         };
         audioSources.set(name, state);
     }
     return state;
-}
-
-function resample24kTo16k(state, inputBuffer) {
-    const combined = Buffer.concat([state.resampleRemainder, inputBuffer]);
-    const inputSamples = Math.floor(combined.length / 2);
-    const outputSamples = Math.floor((inputSamples * 2) / 3);
-    const outputBuffer = Buffer.alloc(outputSamples * 2);
-
-    for (let i = 0; i < outputSamples; i++) {
-        const sourcePosition = (i * 3) / 2;
-        const sourceIndex = Math.floor(sourcePosition);
-        const fraction = sourcePosition - sourceIndex;
-        const firstSample = combined.readInt16LE(sourceIndex * 2);
-        const secondSample = sourceIndex + 1 < inputSamples ? combined.readInt16LE((sourceIndex + 1) * 2) : firstSample;
-        const interpolated = Math.round(firstSample + fraction * (secondSample - firstSample));
-        outputBuffer.writeInt16LE(Math.max(-32768, Math.min(32767, interpolated)), i * 2);
-    }
-
-    const consumedInputSamples = Math.ceil((outputSamples * 3) / 2);
-    const remainderStart = consumedInputSamples * 2;
-    state.resampleRemainder = remainderStart < combined.length ? combined.slice(remainderStart) : Buffer.alloc(0);
-
-    return outputBuffer;
 }
 
 function calculateRms(pcm16Buffer) {
@@ -130,7 +101,7 @@ function finishSpeech(state, keepListening = false) {
     state.isSpeaking = keepListening;
     if (!keepListening) {
         state.silenceFrameCount = 0;
-        state.speechFrameCount = 0;
+        state.firstVoice = null;
     }
     console.log(`[LocalAI] Speech ${keepListening ? 'piece' : 'ended'} (${state.name}), ${audioData.length} bytes`);
 
@@ -150,36 +121,16 @@ function finishSpeech(state, keepListening = false) {
 
 function processVad(state, pcm16kBuffer) {
     const rms = calculateRms(pcm16kBuffer);
-    const isVoice = rms > vadConfig.energyThreshold;
-
-    if (isVoice) {
-        state.speechFrameCount += 1;
-        state.silenceFrameCount = 0;
-
-        if (!state.isSpeaking && state.speechFrameCount >= vadConfig.speechFramesRequired) {
-            state.isSpeaking = true;
-            state.speechBuffers = [];
-            state.speechBytes = 0;
-            console.log(`[LocalAI] Speech started (${state.name}, RMS ${rms.toFixed(4)})`);
-            sendToRenderer('update-status', 'Listening... (speech detected)');
-        }
-    } else {
-        state.silenceFrameCount += 1;
-        state.speechFrameCount = 0;
-
-        if (state.isSpeaking && state.silenceFrameCount >= vadConfig.silenceFramesRequired) {
-            finishSpeech(state);
-            return;
-        }
+    const wasSpeaking = state.isSpeaking;
+    const transition = detectSpeech(state, pcm16kBuffer, rms > VOICE_THRESHOLD);
+    if (transition === 'end') {
+        finishSpeech(state);
+        return;
     }
-
-    if (state.isSpeaking) {
-        state.speechBuffers.push(Buffer.from(pcm16kBuffer));
-        state.speechBytes += pcm16kBuffer.length;
-        if (state.speechBytes >= MAX_SPEECH_BYTES) {
-            finishSpeech(state, true);
-        }
+    if (!wasSpeaking && state.isSpeaking) {
+        sendToRenderer('update-status', 'Listening... (speech detected)');
     }
+    if (state.speechBytes >= MAX_SPEECH_BYTES) finishSpeech(state, true);
 }
 
 function createWavBuffer(pcm16Buffer) {

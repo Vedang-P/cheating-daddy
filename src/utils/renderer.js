@@ -82,17 +82,6 @@ const storage = {
     },
 };
 
-// Cache for preferences to avoid async calls in hot paths
-let preferencesCache = null;
-
-async function loadPreferencesCache() {
-    preferencesCache = await storage.getPreferences();
-    return preferencesCache;
-}
-
-// Initialize preferences cache
-loadPreferencesCache();
-
 function convertFloat32ToInt16(float32Array) {
     const int16Array = new Int16Array(float32Array.length);
     for (let i = 0; i < float32Array.length; i++) {
@@ -128,8 +117,8 @@ function createAudioChunker(channel) {
     };
 }
 
-async function initializeOpencode(profile = 'interview') {
-    const prefs = await storage.getPreferences();
+async function initializeOpencode(profile = 'interview', prefs) {
+    prefs ??= await storage.getPreferences();
     const success = await ipcRenderer.invoke('initialize-opencode', profile, prefs.customPrompt || '');
     cheatingDaddy.setStatus(success ? 'OpenCode Live' : 'error');
     return success;
@@ -140,8 +129,8 @@ async function listOpencodeModels() {
     return ipcRenderer.invoke('opencode:list-models');
 }
 
-async function initializeClaude(profile = 'interview') {
-    const prefs = await storage.getPreferences();
+async function initializeClaude(profile = 'interview', prefs) {
+    prefs ??= await storage.getPreferences();
     const success = await ipcRenderer.invoke('initialize-claude', profile, prefs.customPrompt || '');
     cheatingDaddy.setStatus(success ? 'Claude Live' : 'error');
     return success;
@@ -162,8 +151,8 @@ const setup = {
     openSettings: pane => ipcRenderer.invoke('setup:open-settings', pane),
 };
 
-async function initializeLocal(profile = 'interview') {
-    const prefs = await storage.getPreferences();
+async function initializeLocal(profile = 'interview', prefs) {
+    prefs ??= await storage.getPreferences();
     const localLlmModel = prefs.localLlmModel || 'unsloth/Qwen3.5-4B-GGUF:Q4_K_M';
     const whisperModel = prefs.whisperModel || 'tiny.en';
     const customPrompt = prefs.customPrompt || '';
@@ -181,12 +170,6 @@ async function initializeLocal(profile = 'interview') {
 async function cancelLocalInitialization() {
     return ipcRenderer.invoke('cancel-local-initialization');
 }
-
-// Listen for status updates
-ipcRenderer.on('update-status', (event, status) => {
-    console.log('Status update:', status);
-    cheatingDaddy.setStatus(status);
-});
 
 function reportCaptureProblem(source, message) {
     console.error(`Capture problem (${source}): ${message}`);
@@ -263,13 +246,9 @@ async function startMacCapture(audioMode, generation) {
 }
 
 // Manual and scheduled screenshots share the selected quality.
-async function startCapture(imageQuality = 'medium') {
+async function startCapture(imageQuality = 'medium', audioMode = 'speaker_only') {
     currentImageQuality = imageQuality;
     const generation = ++captureGeneration;
-
-    // Refresh preferences cache
-    await loadPreferencesCache();
-    const audioMode = preferencesCache.audioMode || 'speaker_only';
 
     try {
         if (isMacOS) {
@@ -518,8 +497,8 @@ async function captureScreenshot(prompt, active, { imageQuality, automatic = fal
         destW = MAX_WIDTH;
         destH = Math.round(srcH * (MAX_WIDTH / srcW));
     }
-    offscreenCanvas.width = destW;
-    offscreenCanvas.height = destH;
+    if (offscreenCanvas.width !== destW) offscreenCanvas.width = destW;
+    if (offscreenCanvas.height !== destH) offscreenCanvas.height = destH;
     offscreenContext.drawImage(hiddenVideo, 0, 0, destW, destH);
 
     const frame = automatic ? offscreenContext.getImageData(0, 0, destW, destH) : null;
@@ -1000,9 +979,6 @@ const cheatingDaddy = {
 
     // Theme API
     theme,
-
-    // Refresh preferences cache (call after updating preferences)
-    refreshPreferencesCache: loadPreferencesCache,
 
     // Platform detection
     isLinux: isLinux,

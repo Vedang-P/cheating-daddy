@@ -142,7 +142,7 @@ function isSafeImageSource(src) {
     return /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(src.trim());
 }
 
-function sanitizeAnswerHtml(html) {
+function sanitizeAnswerHtml(html, container) {
     const doc = new DOMParser().parseFromString(`<!doctype html><body>${stripEventHandlers(html)}</body>`, 'text/html');
 
     const clean = parent => {
@@ -184,8 +184,23 @@ function sanitizeAnswerHtml(html) {
         }
     };
 
+    // Preserve the already sanitized prefix. Only newly cleaned nodes enter
+    // the live document. Parse the complete markdown so a closing fence or
+    // reference can still change earlier blocks.
+    let current = container.firstChild;
+    while (current && doc.body.firstChild?.isEqualNode(current)) {
+        current = current.nextSibling;
+        doc.body.firstChild.remove();
+    }
     clean(doc.body);
-    return doc.body.innerHTML;
+    while (current) {
+        const next = current.nextSibling;
+        current.remove();
+        current = next;
+    }
+    const fragment = document.createDocumentFragment();
+    while (doc.body.firstChild) fragment.append(doc.body.firstChild);
+    container.append(fragment);
 }
 
 export class AssistantView extends LitElement {
@@ -408,6 +423,13 @@ export class AssistantView extends LitElement {
             height: 14px;
         }
 
+        .jump-latest {
+            color: var(--text-secondary);
+            background: var(--bg-elevated);
+            padding: 4px 9px;
+            font-size: var(--font-size-xs);
+        }
+
         .response-counter {
             font-size: var(--font-size-xs);
             color: var(--text-muted);
@@ -551,20 +573,16 @@ export class AssistantView extends LitElement {
             : `Listening to your ${profileNames[this.selectedProfile] || 'session'}...`;
     }
 
-    renderMarkdown(content) {
-        let rendered = escapeHtml(content);
+    renderMarkdown(content, container) {
+        let rendered;
         if (typeof window !== 'undefined' && window.marked) {
             try {
-                window.marked.setOptions({
-                    breaks: true,
-                    gfm: true,
-                });
-                rendered = window.marked.parse(content);
+                rendered = window.marked.parse(content, { breaks: true, gfm: true, headerIds: false });
             } catch (error) {
                 console.warn('Error parsing markdown:', error);
             }
         }
-        return sanitizeAnswerHtml(rendered);
+        sanitizeAnswerHtml(rendered ?? escapeHtml(content), container);
     }
 
     navigateToPreviousResponse() {
@@ -589,6 +607,11 @@ export class AssistantView extends LitElement {
             );
             this.requestUpdate();
         }
+    }
+
+    jumpToLatest() {
+        this.currentResponseIndex = this.responses.length - 1;
+        this.dispatchEvent(new CustomEvent('response-index-changed', { detail: { index: this.currentResponseIndex } }));
     }
 
     scrollResponseUp() {
@@ -658,8 +681,11 @@ export class AssistantView extends LitElement {
         if (this.isAnalyzing) return;
         if (window.captureManualScreenshot) {
             this.isAnalyzing = true;
-            this._responseCountWhenStarted = this.responses.length;
-            window.captureManualScreenshot();
+            try {
+                await window.captureManualScreenshot();
+            } finally {
+                this.isAnalyzing = false;
+            }
         }
     }
 
@@ -728,7 +754,14 @@ export class AssistantView extends LitElement {
             seeds.push({ pos: Math.random(), drift: Math.random(), depthSeed: Math.random() });
         }
 
+        let lastDraw = -Infinity;
         const draw = now => {
+            // Limit decorative work while waiting for a screenshot answer.
+            if (now - lastDraw < 32) {
+                this._animFrame = requestAnimationFrame(draw);
+                return;
+            }
+            lastDraw = now;
             const elapsed = (now - startTime) / 1000;
             const fade = Math.min(1, elapsed / FADE_IN);
 
@@ -811,7 +844,6 @@ export class AssistantView extends LitElement {
 
     firstUpdated() {
         super.firstUpdated();
-        this.updateResponseContent();
 
         // Links in answers open in the web browser; following one inside this window would replace the app
         this.shadowRoot.querySelector('#responseContainer')?.addEventListener('click', event => {
@@ -838,20 +870,20 @@ export class AssistantView extends LitElement {
                 this._stopWaveformAnimation();
             }
         }
-
-        if (changedProperties.has('responses') && this.isAnalyzing) {
-            if (this.responses.length > this._responseCountWhenStarted) {
-                this.isAnalyzing = false;
-            }
-        }
     }
 
     updateResponseContent() {
         const container = this.shadowRoot.querySelector('#responseContainer');
         if (container) {
             const currentResponse = this.getCurrentResponse();
-            const renderedResponse = this.renderMarkdown(currentResponse);
-            container.innerHTML = renderedResponse;
+            if (this._displayedText !== currentResponse) {
+                this.renderMarkdown(currentResponse, container);
+                this._displayedText = currentResponse;
+            }
+            if (this._displayedIndex !== this.currentResponseIndex) {
+                container.scrollTo({ top: 0, behavior: 'instant' });
+                this._displayedIndex = this.currentResponseIndex;
+            }
             if (this.shouldAnimateResponse) {
                 this.dispatchEvent(new CustomEvent('response-animation-complete', { bubbles: true, composed: true }));
             }
@@ -900,6 +932,11 @@ export class AssistantView extends LitElement {
                                       />
                                   </svg>
                               </button>
+                              ${
+                                  this.currentResponseIndex < this.responses.length - 1
+                                      ? html`<button class="nav-btn jump-latest" @click=${this.jumpToLatest}>Jump to latest ↓</button>`
+                                      : ''
+                              }
                           </div>
                       `
                     : ''
