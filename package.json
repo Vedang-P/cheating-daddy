@@ -5,6 +5,7 @@
     "description": "Desktop AI assistant for macOS: real-time answers from your screen and audio, through OpenCode, Claude, or a model running on your Mac.",
     "main": "src/index.js",
     "scripts": {
+        "prestart": "node scripts/build-mac-bar.js",
         "start": "electron-forge start",
         "package": "electron-forge package",
         "make": "electron-forge make",

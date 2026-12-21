@@ -10,12 +10,32 @@ let clickThroughEnabled = false;
 let liveMode = false;
 const clickThrough = { keybind: null, handler: null, registered: false };
 
-// Native drag regions consume renderer mouse events. Hit-test in screen coordinates
-// while click-through is enabled so the title bar remains reachable from either side.
+// macOS uses a permanently interactive child panel while the body passes clicks
+// through. Keep the cursor fallback for other platforms and unbuilt dev copies.
+let configureMacBar;
+if (process.platform === 'darwin') {
+    try {
+        configureMacBar = require('../../native/mac-bar.node');
+    } catch (error) {
+        console.warn('Mac grab bar unavailable, using cursor hit testing:', error.message);
+    }
+}
 let pointerTimer;
-function setClickThrough(mainWindow, enabled) {
+function setClickThrough(mainWindow, enabled, hasBar = true) {
     clearInterval(pointerTimer);
     clickThroughEnabled = enabled;
+    if (configureMacBar && mainWindow.getNativeWindowHandle) {
+        const zoom = mainWindow.webContents.getZoomFactor();
+        // The bar includes the 3px shell inset. Keep the body click-through even during a drag.
+        mainWindow.setIgnoreMouseEvents(enabled);
+        configureMacBar(mainWindow.getNativeWindowHandle(), hasBar ? Math.round((liveMode ? 53 : 50) * zoom) : 0, (x, y) => {
+            if (!mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('window-bar-click', x / zoom, y / zoom);
+            }
+        });
+        mainWindow.webContents.send('click-through-toggled', enabled);
+        return;
+    }
     let ignored;
     const refresh = () => {
         const { x, y } = screen.getCursorScreenPoint();
@@ -68,6 +88,7 @@ function createWindow(sendToRenderer, endSession) {
         minHeight: MIN_WINDOW_SIZE.height,
         resizable: true,
         frame: false,
+        acceptFirstMouse: true,
         transparent: true,
         hasShadow: false,
         alwaysOnTop: process.platform === 'win32',
@@ -368,7 +389,7 @@ function setupWindowIpcHandlers(getWindow) {
             } else {
                 // Home always takes clicks, and Cmd+M goes back to macOS (Minimize)
                 unregisterClickThroughShortcut();
-                setClickThrough(mainWindow, false);
+                setClickThrough(mainWindow, false, view !== 'onboarding');
             }
         }
     });

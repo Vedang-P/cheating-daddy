@@ -4,7 +4,7 @@ const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 module.exports = {
     packagerConfig: {
         // The Claude Code program that ships with the Agent SDK must be startable, so it stays outside app.asar
-        asar: { unpack: '**/@anthropic-ai/claude-agent-sdk-*/**' },
+        asar: { unpack: '{**/@anthropic-ai/claude-agent-sdk-*/**,native/mac-bar.node}' },
         extraResource: ['./src/assets/SystemAudioDump'],
         name: 'Cheating Daddy',
         icon: 'src/assets/logo',
@@ -34,6 +34,9 @@ module.exports = {
     },
     rebuildConfig: {},
     hooks: {
+        packageAfterCopy: async (_, buildPath, version, platform, arch) => {
+            if (platform === 'darwin') require('./scripts/build-mac-bar')(buildPath, arch);
+        },
         // Signs the packaged app for use on this Mac; without this its signature is broken. With the certificate made by
         // scripts/create-mac-signing-identity.sh every build is signed the same way, so macOS keeps the app's Screen Recording
         // and Microphone permissions after a rebuild. Otherwise the app is signed ad hoc and macOS asks again after each
