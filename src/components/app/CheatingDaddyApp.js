@@ -336,26 +336,71 @@ export class CheatingDaddyApp extends LitElement {
             filter: brightness(1.25);
         }
 
-        .live-bar-back {
+        .end-session {
+            display: grid;
+            place-items: center;
+            width: 28px;
+            height: 28px;
+            border: 1px solid #713e40;
+            border-radius: 7px;
+            background: #392427;
+        }
+
+        .end-session::before {
+            content: '';
+            width: 10px;
+            height: 10px;
+            border-radius: 2px;
+            background: #ff8585;
+        }
+
+        .answer-nav {
             display: flex;
             align-items: center;
-            justify-content: center;
-            color: var(--text-muted);
-            cursor: pointer;
-            background: none;
-            border: none;
-            padding: var(--space-xs);
-            border-radius: var(--radius-sm);
-            transition: color var(--transition);
+            gap: 5px;
+            flex-shrink: 0;
+            white-space: nowrap;
+            font-size: 12px;
         }
 
-        .live-bar-back:hover {
-            color: var(--text-primary);
+        .answer-nav button {
+            height: 30px;
+            padding: 0 9px;
+            background: #181a1e;
+            color: #f4f4f5;
+            font-size: inherit;
+            border-radius: 7px;
+            border: 1px solid #50535a;
         }
 
-        .live-bar-back svg {
-            width: 14px;
-            height: 14px;
+        .answer-nav button:disabled {
+            opacity: 0.46;
+            cursor: default;
+        }
+
+        .answer-nav button:hover:not(:disabled),
+        .end-session:hover {
+            filter: brightness(1.25);
+        }
+
+        .answer-nav .jump-latest {
+            background: #21426b;
+            border-color: #5087c3;
+            color: #e0efff;
+            font-weight: 600;
+        }
+
+        .answer-nav .jump-latest.behind {
+            background: #2563eb;
+            color: white;
+            border-color: #77a8ff;
+        }
+
+        .answer-count {
+            color: #dedfe3;
+            font-variant-numeric: tabular-nums;
+            text-align: center;
+            min-width: 44px;
         }
 
         .live-bar-center {
@@ -393,6 +438,33 @@ export class CheatingDaddyApp extends LitElement {
 
         .live-bar-text.clickable:hover {
             color: var(--text-primary);
+        }
+
+        @media (max-width: 970px) {
+            .live-bar-center {
+                display: none;
+            }
+            .live-bar,
+            .live-bar-right {
+                gap: 7px;
+            }
+            .live-bar {
+                padding: 0 9px;
+            }
+        }
+
+        @media (max-width: 800px) {
+            .answer-nav button,
+            .live-switch {
+                padding-inline: 6px;
+            }
+            .answer-nav .step-text {
+                display: none;
+            }
+            .answer-nav .step {
+                width: 29px;
+                font-size: 16px;
+            }
         }
 
         /* Content inner */
@@ -1001,18 +1073,36 @@ export class CheatingDaddyApp extends LitElement {
 
         return html`
             <div class="live-bar">
-                <div class="live-bar-left">
-                    <button class="live-bar-back" @click=${() => this.handleClose()} title="End session">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path
-                                fill-rule="evenodd"
-                                d="M12.79 5.23a.75.75 0 0 1-.02 1.06L8.832 10l3.938 3.71a.75.75 0 1 1-1.04 1.08l-4.5-4.25a.75.75 0 0 1 0-1.08l4.5-4.25a.75.75 0 0 1 1.06.02Z"
-                                clip-rule="evenodd"
-                            />
-                        </svg>
-                    </button>
-                </div>
+                <button class="end-session" @click=${this.handleClose} title="End session" aria-label="End session"></button>
                 <div class="live-bar-center">${profileLabels[this.selectedProfile] || 'Session'}</div>
+                <nav class="answer-nav" aria-label="Interview answers">
+                    <button
+                        class="step previous-answer"
+                        title="Previous answer"
+                        aria-label="Previous answer"
+                        ?disabled=${this.currentResponseIndex <= 0}
+                        @click=${() => this.shadowRoot.querySelector('assistant-view')?.navigateToPreviousResponse()}
+                    >
+                        ←<span class="step-text"> Previous</span>
+                    </button>
+                    <span class="answer-count" aria-live="polite">${this.currentResponseIndex + 1} / ${this.responses.length}</span>
+                    <button
+                        class="step next-answer"
+                        title="Next answer"
+                        aria-label="Next answer"
+                        ?disabled=${this.currentResponseIndex >= this.responses.length - 1}
+                        @click=${() => this.shadowRoot.querySelector('assistant-view')?.navigateToNextResponse()}
+                    >
+                        <span class="step-text">Next </span>→
+                    </button>
+                    <button
+                        class="jump-latest ${this.currentResponseIndex < this.responses.length - 1 ? 'behind' : ''}"
+                        ?disabled=${!this.responses.length}
+                        @click=${() => this.shadowRoot.querySelector('assistant-view')?.jumpToLatest()}
+                    >
+                        Jump to latest ↓
+                    </button>
+                </nav>
                 <div class="live-bar-right">
                     ${this.statusText ? html`<span class="live-bar-text live-status" title=${this.statusText}>${this.statusText}</span>` : ''}
                     <span class="live-bar-text live-elapsed" .textContent=${this.getElapsedTime()}></span>

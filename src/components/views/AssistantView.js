@@ -384,60 +384,6 @@ export class AssistantView extends LitElement {
             background: #444444;
         }
 
-        /* ── Response navigation strip ── */
-
-        .response-nav {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: var(--space-sm);
-            padding: var(--space-xs) var(--space-md);
-            border-top: 1px solid var(--border);
-            background: var(--bg-app);
-        }
-
-        .nav-btn {
-            background: none;
-            border: none;
-            color: var(--text-muted);
-            cursor: pointer;
-            padding: var(--space-xs);
-            border-radius: var(--radius-sm);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            transition: color var(--transition);
-        }
-
-        .nav-btn:hover:not(:disabled) {
-            color: var(--text-primary);
-        }
-
-        .nav-btn:disabled {
-            opacity: 0.25;
-            cursor: default;
-        }
-
-        .nav-btn svg {
-            width: 14px;
-            height: 14px;
-        }
-
-        .jump-latest {
-            color: var(--text-secondary);
-            background: var(--bg-elevated);
-            padding: 4px 9px;
-            font-size: var(--font-size-xs);
-        }
-
-        .response-counter {
-            font-size: var(--font-size-xs);
-            color: var(--text-muted);
-            font-family: var(--font-mono);
-            min-width: 40px;
-            text-align: center;
-        }
-
         /* ── Bottom input bar ── */
 
         .input-bar {
@@ -547,6 +493,7 @@ export class AssistantView extends LitElement {
     constructor() {
         super();
         this.responses = [];
+        this._scrollPositions = new Map();
         this.responseQuestions = [];
         this.currentResponseIndex = -1;
         this.selectedProfile = 'interview';
@@ -585,33 +532,29 @@ export class AssistantView extends LitElement {
         sanitizeAnswerHtml(rendered ?? escapeHtml(content), container);
     }
 
+    _navigate(index) {
+        if (index < 0 || index >= this.responses.length) return;
+        this.currentResponseIndex = index;
+        this.dispatchEvent(new CustomEvent('response-index-changed', { detail: { index } }));
+    }
+
     navigateToPreviousResponse() {
-        if (this.currentResponseIndex > 0) {
-            this.currentResponseIndex--;
-            this.dispatchEvent(
-                new CustomEvent('response-index-changed', {
-                    detail: { index: this.currentResponseIndex },
-                })
-            );
-            this.requestUpdate();
-        }
+        this._navigate(this.currentResponseIndex - 1);
     }
 
     navigateToNextResponse() {
-        if (this.currentResponseIndex < this.responses.length - 1) {
-            this.currentResponseIndex++;
-            this.dispatchEvent(
-                new CustomEvent('response-index-changed', {
-                    detail: { index: this.currentResponseIndex },
-                })
-            );
-            this.requestUpdate();
-        }
+        this._navigate(this.currentResponseIndex + 1);
     }
 
     jumpToLatest() {
-        this.currentResponseIndex = this.responses.length - 1;
-        this.dispatchEvent(new CustomEvent('response-index-changed', { detail: { index: this.currentResponseIndex } }));
+        const latest = this.responses.length - 1;
+        if (latest < 0) return;
+        this._scrollPositions.delete(latest);
+        if (latest === this.currentResponseIndex) {
+            this.shadowRoot.querySelector('#responseContainer')?.scrollTo({ top: 0, behavior: 'instant' });
+        } else {
+            this._navigate(latest);
+        }
     }
 
     scrollResponseUp() {
@@ -875,13 +818,15 @@ export class AssistantView extends LitElement {
     updateResponseContent() {
         const container = this.shadowRoot.querySelector('#responseContainer');
         if (container) {
+            const switching = this._displayedIndex !== this.currentResponseIndex;
+            if (switching && this._displayedIndex >= 0) this._scrollPositions.set(this._displayedIndex, container.scrollTop);
             const currentResponse = this.getCurrentResponse();
             if (this._displayedText !== currentResponse) {
                 this.renderMarkdown(currentResponse, container);
                 this._displayedText = currentResponse;
             }
-            if (this._displayedIndex !== this.currentResponseIndex) {
-                container.scrollTo({ top: 0, behavior: 'instant' });
+            if (switching) {
+                container.scrollTo({ top: this._scrollPositions.get(this.currentResponseIndex) || 0, behavior: 'instant' });
                 this._displayedIndex = this.currentResponseIndex;
             }
             if (this.shouldAnimateResponse) {
@@ -891,56 +836,12 @@ export class AssistantView extends LitElement {
     }
 
     render() {
-        const hasMultipleResponses = this.responses.length > 1;
         // Plain text from speech or the keyboard: rendered as text, never as HTML
         const question = this.responseQuestions?.[this.currentResponseIndex] || '';
 
         return html`
             ${question ? html`<div class="response-question" title=${question}>${question}</div>` : ''}
             <div class="response-container" id="responseContainer"></div>
-
-            ${
-                hasMultipleResponses
-                    ? html`
-                          <div class="response-nav">
-                              <button
-                                  class="nav-btn"
-                                  @click=${this.navigateToPreviousResponse}
-                                  ?disabled=${this.currentResponseIndex <= 0}
-                                  title="Previous response"
-                              >
-                                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                                      <path
-                                          fill-rule="evenodd"
-                                          d="M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z"
-                                          clip-rule="evenodd"
-                                      />
-                                  </svg>
-                              </button>
-                              <span class="response-counter">${this.currentResponseIndex + 1} of ${this.responses.length}</span>
-                              <button
-                                  class="nav-btn"
-                                  @click=${this.navigateToNextResponse}
-                                  ?disabled=${this.currentResponseIndex >= this.responses.length - 1}
-                                  title="Next response"
-                              >
-                                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                                      <path
-                                          fill-rule="evenodd"
-                                          d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"
-                                          clip-rule="evenodd"
-                                      />
-                                  </svg>
-                              </button>
-                              ${
-                                  this.currentResponseIndex < this.responses.length - 1
-                                      ? html`<button class="nav-btn jump-latest" @click=${this.jumpToLatest}>Jump to latest ↓</button>`
-                                      : ''
-                              }
-                          </div>
-                      `
-                    : ''
-            }
 
             <div class="input-bar">
                 <div class="input-bar-inner">
