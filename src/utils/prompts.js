@@ -32,6 +32,7 @@ function getSystemPrompt(profile, customPrompt = '', { answerLength, answerForma
     return [
         Object.hasOwn(profilePrompts, profile) ? profilePrompts[profile] : profilePrompts.interview,
         'Answer directly in Markdown. For spoken questions, give wording I can use. Do not invent personal experience, numbers or facts.',
+        'For math, use LaTeX with \\( ... \\) for inline expressions and \\[ ... \\] for equations on their own lines. Keep code in code fences.',
         customPrompt && 'User instructions and background\n-----\n' + customPrompt + '\n-----',
         'Default answer style',
         Object.hasOwn(lengths, answerLength) ? lengths[answerLength] : lengths.normal,
