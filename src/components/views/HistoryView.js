@@ -127,6 +127,7 @@ export class HistoryView extends LitElement {
         error: { state: true },
         rename: { state: true },
         confirm: { state: true },
+        showUnanswered: { state: true },
         copied: { state: true },
         firstId: { type: String },
     };
@@ -267,6 +268,7 @@ export class HistoryView extends LitElement {
         this.scroll = this.shadowRoot.querySelector('.unified-page')?.scrollTop || 0;
         this.selected = s;
         this.items = timeline(s);
+        this.showUnanswered = false;
         this.within = '';
         this.limit = 20;
         this.rename = false;
@@ -397,7 +399,12 @@ export class HistoryView extends LitElement {
     }
     detail() {
         const s = this.selected;
-        const items = this.items.filter(i => [i.question, i.answer, i.model, i.source].join(' ').toLowerCase().includes(this.within.toLowerCase()));
+        const skipped = this.items.filter(i => i.unanswered).length;
+        const items = this.items.filter(
+            i =>
+                (!i.unanswered || this.showUnanswered || this.within) &&
+                [i.question, i.answer, i.model, i.source].join(' ').toLowerCase().includes(this.within.toLowerCase())
+        );
         return html`<div class="row">
                 <button class="link" @click=${this.back}>← History</button><small>${date(s.createdAt)} · ${time(s.createdAt)}</small>
             </div>
@@ -418,7 +425,14 @@ export class HistoryView extends LitElement {
                         : html` <div class="heading growing ellip">${s.title || s.profile || 'Session'}</div>
                               ${this.star(s)}<button @click=${() => (this.rename = true)}>Rename</button>
                               <button
-                                  @click=${() => this.copy(this.items.map(i => [time(i.timestamp), i.question, i.answer].join('\n')).join('\n\n'), 'all')}
+                                  @click=${() =>
+                                      this.copy(
+                                          this.items
+                                              .filter(i => !i.unanswered || this.showUnanswered)
+                                              .map(i => [time(i.timestamp), i.question, i.answer].join('\n'))
+                                              .join('\n\n'),
+                                          'all'
+                                      )}
                               >
                                   ${this.copied === 'all' ? 'Copied' : 'Copy all'}
                               </button>
@@ -445,7 +459,8 @@ export class HistoryView extends LitElement {
                         this.within = e.target.value;
                         this.limit = 20;
                     }}
-                /><small>${items.length} answers</small>
+                /><small>${items.filter(i => !i.unanswered).length} answers</small>
+                ${skipped && !this.within ? html`<button @click=${() => (this.showUnanswered = !this.showUnanswered)}>${this.showUnanswered ? 'Hide' : 'Show'} ${skipped} unanswered</button>` : ''}
             </div>
             ${items.slice(0, this.limit).map(
                 i =>

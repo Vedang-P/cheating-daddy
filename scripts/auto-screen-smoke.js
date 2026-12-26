@@ -9,6 +9,11 @@ const storage = require('../src/storage');
 const { DEFAULT_MODEL, stopOpencodeServer } = require('../src/utils/opencode');
 const prefs = { providerMode: 'opencode', opencodeModel: DEFAULT_MODEL, whisperModel: storage.getPreferences().whisperModel };
 storage.getPreferences = () => prefs;
+let saved;
+storage.saveSession = (_, data) => {
+    saved = data;
+    return true;
+};
 const assistant = require('../src/utils/assistant');
 const local = require('../src/utils/localai');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -19,10 +24,12 @@ async function check() {
     const win = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } });
     const run = code => win.webContents.executeJavaScript(code);
     const sends = [];
+    let lastImage;
     const send = local.sendLocalImage;
     local.sendLocalImage = async (data, prompt, auto) => {
         assert.equal(auto, true);
         assert.match(prompt, /5 seconds/);
+        lastImage = data;
         sends.push(Date.now());
         const result = await send(data, prompt, auto);
         console.log('Screen result', result);
@@ -74,7 +81,7 @@ async function check() {
         for (let i = 0; i < 90; i++) {
             await wait(500);
             const { answers, active, problems } = await run('({answers:root.responses,active:root._autoScreenshots,problems:root._captureProblems})');
-            if (!active) throw new Error(JSON.stringify(problems));
+            if (index < 3 && !active) throw new Error(JSON.stringify(problems));
             if (answers[index]) {
                 assert.match(answers[index], pattern);
                 return;
@@ -93,6 +100,37 @@ async function check() {
     await wait(5300);
     assert.equal(sends.length, 3);
     assert.equal(await run('root.responses.length'), 3);
+    // Even an unchanged screenshot must never silence the next direct question.
+    const repeated = await send(lastImage, require('../src/utils/autoScreenshots').AUTO_PROMPT, true);
+    assert.equal(repeated.suppressed, true);
+    if (process.platform === 'darwin') {
+        const file = path.join(profile, 'voice.wav');
+        require('node:child_process').execFileSync('/usr/bin/say', [
+            '-v',
+            'Samantha',
+            '-r',
+            '145',
+            '--file-format=WAVE',
+            '--data-format=LEI16@24000',
+            '-o',
+            file,
+            'What is the capital city of France? Please give only the name of the city.',
+        ]);
+        const wav = fs.readFileSync(file);
+        const start = wav.indexOf('data') + 8;
+        assert(start > 7 && wav.length > start + 48000);
+        const audio = Buffer.concat([wav.subarray(start), Buffer.alloc(96000)]);
+        for (let i = 0; i + 4800 <= audio.length; i += 4800) local.processLocalAudio(audio.subarray(i, i + 4800), 'system');
+        await expectAnswer(3, /Paris/i);
+        console.log('PASS: synthetic speech after a repeated frame produced Paris.');
+    }
+    await run("ipcRenderer.invoke('send-text-message','What is 23 times 7? Answer with only the number.')");
+    await expectAnswer(process.platform === 'darwin' ? 4 : 3, /\b161\b/);
+    const manual = await send(lastImage, 'Answer the question visible here, even if repeated.', false);
+    assert.match(manual.text, /\b62\b/);
+    assert(!saved.conversationHistory.some(t => t.ai_response.includes('NO_CHANGE')));
+    assert(!saved.screenAnalysisHistory.some(t => t.response.includes('NO_CHANGE')));
+    console.log('PASS: repeated auto frame suppressed, then direct text and manual screenshot answered.');
     await run("root.currentView='ai-customize'");
     await wait(200);
     await run("custom=root.shadowRoot.querySelector('ai-customize-view');custom.shadowRoot.querySelector('.resume-actions button').click()");

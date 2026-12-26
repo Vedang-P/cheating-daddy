@@ -101,3 +101,15 @@ test('history paths cannot escape their directory', () => {
     const s = require('../src/storage');
     for (const id of ['../preferences', '1.json', '', 123, null]) assert.throws(() => s.getSession(id), /Invalid session/);
 });
+
+test('past skipped answers preserve the question without presenting a control message', () => {
+    const old = { conversationHistory: [{ transcription: 'A question', ai_response: 'NO_CHANGE', timestamp: 1 }], screenAnalysisHistory: [] };
+    const [item] = timeline(old);
+    assert.equal(item.unanswered, true);
+    assert.equal(item.question, 'A question');
+    assert(!item.answer.includes('NO_CHANGE'));
+    const row = indexSession(old, '1');
+    assert.equal(row.summary.messageCount, 0);
+    assert.equal(row.summary.usage[0].status, 'suppressed');
+    assert.equal(old.conversationHistory[0].ai_response, 'NO_CHANGE');
+});

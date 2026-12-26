@@ -1,5 +1,5 @@
 const { resample24kTo16k, detectSpeech } = require('./pcm');
-const { answerKey } = require('./autoScreenshots');
+const { answerKey, isNoChange, pendingControl, requestAnswer } = require('./autoScreenshots');
 const fs = require('fs');
 const path = require('path');
 const { getSystemPrompt } = require('./prompts');
@@ -236,6 +236,7 @@ function createResponseEmitter(question = '') {
     return {
         push(text) {
             if (!started) {
+                if (pendingControl(text)) return;
                 started = true;
                 lastSent = text;
                 sendToRenderer('new-response', withQuestion(text, question));
@@ -332,14 +333,14 @@ async function requestLlama(messages, onText) {
 }
 
 // OpenCode keeps the conversation itself. A conversation that has grown large is replaced by a new one.
-async function getOpencodeSessionId(state) {
+async function getOpencodeSessionId(state, owner) {
     if (state.sessionId && state.inputTokens <= MAX_OPENCODE_CONTEXT_TOKENS) {
         return state.sessionId;
     }
 
     const previous = state.sessionId;
     const sessionId = await state.server.createSession('Cheating Daddy');
-    if (state !== opencode) {
+    if (owner !== opencode) {
         // The session ended while this one was being created
         state.server.deleteSession(sessionId).catch(() => {});
         throw new DOMException('The session ended.', 'AbortError');
@@ -353,12 +354,18 @@ async function getOpencodeSessionId(state) {
     return sessionId;
 }
 
-async function askOpencode(input, emitter) {
+async function askOpencode(input, emitter, automatic, retry) {
     // Taken before any wait: closing the session clears both
-    const state = opencode;
+    // Auto-screen instructions and skip replies never enter the user's conversational thread.
+    const owner = opencode;
+    const state = automatic ? (owner.screen ??= { server: owner.server, model: owner.model, variant: owner.variant }) : owner;
+    if (retry) state.inputTokens = Infinity;
+    if (!automatic && !input.image && owner.screenContext) {
+        input = { ...input, text: 'Previous screen answer (context only): ' + owner.screenContext + '\n\nCurrent question: ' + input.text };
+    }
     const { signal } = answerAbort;
     const system = currentSystemPrompt;
-    const sessionId = await getOpencodeSessionId(state);
+    const sessionId = await getOpencodeSessionId(state, owner);
     signal.throwIfAborted();
     const result = await state.server.prompt(
         sessionId,
@@ -371,6 +378,10 @@ async function askOpencode(input, emitter) {
         }
     );
     state.inputTokens = result.inputTokens;
+    if (!isNoChange(result.text) && result.text.trim()) {
+        if (automatic) owner.screenContext = result.text.slice(0, 2400);
+        else owner.screenContext = null;
+    }
     return result.text;
 }
 
@@ -415,14 +426,6 @@ function trimLocalHistory() {
     }
 }
 
-// A question that got no answer must not stay in the history, or the next request has two user turns in a row
-function removeFromHistory(entry) {
-    const index = localConversationHistory.indexOf(entry);
-    if (index >= 0) {
-        localConversationHistory.splice(index, 1);
-    }
-}
-
 // question: { prompt, display }: what goes to the model, and the line shown above the answer
 function sendToLlama(question) {
     return runInOrder(() => answerText(question));
@@ -444,30 +447,52 @@ function beginActivity(source) {
         recordActivity({ ...event, status, ms: Date.now() - started, tokens: chat?.lastTokens ?? null }, content);
     };
 }
+async function askForAnswer(prompt, emitter, base64Data = null, automatic = false) {
+    const { signal } = answerAbort;
+    return requestAnswer(
+        prompt,
+        automatic,
+        async (text, retry) => {
+            if (llmBackend === 'opencode') {
+                const image = base64Data ? { base64: base64Data, mime: 'image/jpeg', filename: 'screenshot.jpg' } : undefined;
+                return askOpencode({ text, image }, emitter, automatic, retry);
+            }
+            if (subscriptionChat) {
+                const content = [{ type: 'text', text }];
+                if (base64Data) content.unshift({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64Data } });
+                return askSubscription(content, base64Data ? text + ' [screenshot]' : text, emitter);
+            }
+            const content = base64Data
+                ? [
+                      { type: 'text', text },
+                      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + base64Data } },
+                  ]
+                : text;
+            return requestLlama(
+                [
+                    { role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' },
+                    ...localConversationHistory,
+                    { role: 'user', content },
+                ],
+                emitter.push
+            );
+        },
+        signal
+    );
+}
+function rememberLocal(prompt, answer) {
+    if (llmBackend !== 'llama' || !answer.trim()) return;
+    localConversationHistory.push({ role: 'user', content: prompt }, { role: 'assistant', content: answer.trim() });
+    trimLocalHistory();
+}
 async function answerText({ prompt, display = '', source = 'Typed' }) {
     const record = beginActivity(source);
     const question = prompt.trim();
     const label = backendLabel();
     const emitter = createResponseEmitter(display);
-    let userEntry = null;
-
     try {
-        let answer;
-        if (llmBackend === 'opencode') {
-            answer = await askOpencode({ text: question }, emitter);
-        } else if (llmBackend === 'claude' || llmBackend === 'codex') {
-            answer = await askSubscription([{ type: 'text', text: question }], question, emitter);
-        } else {
-            userEntry = { role: 'user', content: question };
-            localConversationHistory.push(userEntry);
-            trimLocalHistory();
-            const messages = [{ role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' }, ...localConversationHistory];
-            answer = await requestLlama(messages, emitter.push);
-            if (answer.trim()) {
-                localConversationHistory.push({ role: 'assistant', content: answer.trim() });
-            }
-        }
-
+        const answer = await askForAnswer(question, emitter);
+        rememberLocal(question, answer);
         emitter.finish(answer);
         if (answer.trim()) record('answered', { transcription: question, ai_response: answer.trim() });
         else record('empty');
@@ -475,7 +500,6 @@ async function answerText({ prompt, display = '', source = 'Typed' }) {
         sendToRenderer('update-status', 'Listening...');
     } catch (error) {
         emitter.cancel();
-        if (userEntry) removeFromHistory(userEntry);
         if (error.name === 'AbortError') return; // the session ended
 
         record('failed');
@@ -653,9 +677,10 @@ function getOpencodeDataDir() {
 // Interview transcripts do not belong in the user's own OpenCode history, so the conversation is deleted with the session
 function releaseOpencode(state) {
     if (!state) return;
-    const sessionId = state.sessionId;
+    const ids = [state.sessionId, state.screen?.sessionId].filter(Boolean);
     state.sessionId = null;
-    if (sessionId) {
+    state.screen = null;
+    for (const sessionId of ids) {
         const deletion = state.server.deleteSession(sessionId).catch(() => {});
         pendingCleanup = Promise.all([pendingCleanup, deletion]).then(() => {});
     }
@@ -911,62 +936,28 @@ async function answerImage(base64Data, prompt, automatic) {
     // Buffer automatic replies until we know they are new. Manual requests still stream.
     const emitter = createResponseEmitter(automatic ? 'Auto screenshot' : 'Screenshot');
     const stream = automatic ? { push() {} } : emitter;
-    let historyEntry = null;
-
     try {
         sendToRenderer('update-status', 'Analyzing image...');
-        let answer;
-        if (llmBackend === 'opencode') {
-            answer = await askOpencode({ text: prompt, image: { base64: base64Data, mime: 'image/jpeg', filename: 'screenshot.jpg' } }, stream);
-        } else if (llmBackend === 'claude' || llmBackend === 'codex') {
-            answer = await askSubscription(
-                [
-                    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64Data } },
-                    { type: 'text', text: prompt },
-                ],
-                `${prompt} [screenshot]`,
-                stream
-            );
-        } else {
-            // History keeps the question only; the screenshot itself goes with this request alone
-            historyEntry = { role: 'user', content: prompt };
-            localConversationHistory.push(historyEntry);
-            trimLocalHistory();
-            const userMessage = {
-                role: 'user',
-                content: [
-                    { type: 'text', text: prompt },
-                    { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64Data}` } },
-                ],
-            };
-            const messages = [
-                { role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' },
-                ...localConversationHistory.slice(0, -1),
-                userMessage,
-            ];
-            answer = await requestLlama(messages, stream.push);
-        }
+        const answer = await askForAnswer(prompt, stream, base64Data, automatic);
         if (tracker !== answerTracker) return { success: false, error: 'The session ended' };
         if (automatic) {
             const key = answerKey(answer);
-            if (!key || key === 'NO_CHANGE' || key === tracker.lastAutoAnswer) {
-                if (historyEntry) removeFromHistory(historyEntry);
+            if (!key || isNoChange(answer) || key === tracker.lastAutoAnswer) {
                 sendToRenderer('update-status', 'Listening...');
                 record('suppressed');
                 return { success: true, suppressed: true, model };
             }
             tracker.lastAutoAnswer = key;
         }
-        if (historyEntry && answer.trim()) localConversationHistory.push({ role: 'assistant', content: answer.trim() });
+        rememberLocal(automatic ? 'Automatic screenshot' : prompt, answer);
 
         emitter.finish(answer);
-        if (answer.trim()) record('answered', { prompt, response: answer.trim() });
+        if (answer.trim()) record('answered', { prompt: automatic ? 'Automatic screenshot' : prompt, response: answer.trim() });
         else record('empty');
         sendToRenderer('update-status', 'Listening...');
         return { success: true, text: answer, model };
     } catch (error) {
         emitter.cancel();
-        if (historyEntry) removeFromHistory(historyEntry);
         if (error.name === 'AbortError') {
             return { success: false, error: 'The session ended' };
         }

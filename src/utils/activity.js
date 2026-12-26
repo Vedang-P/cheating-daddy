@@ -1,4 +1,5 @@
 // Saved usage is one record per completed application request, not provider billing.
+const { isNoChange } = require('./autoScreenshots');
 function timeline(session) {
     return [
         ...(session.conversationHistory || []).map(t => ({
@@ -8,11 +9,22 @@ function timeline(session) {
             answer: t.ai_response,
         })),
         ...(session.screenAnalysisHistory || []).map(t => ({ ...t, source: t.source || 'Screenshot', question: t.prompt, answer: t.response })),
-    ].sort((a, b) => a.timestamp - b.timestamp);
+    ]
+        .map(item => {
+            if (item.prompt?.startsWith('Automatic screenshot from a screen feed') && item.prompt.includes('NO_CHANGE'))
+                item.question = 'Automatic screenshot';
+            if (isNoChange(item.answer)) {
+                item.unanswered = true;
+                item.answer = 'No answer was returned.';
+            }
+            return item;
+        })
+        .sort((a, b) => a.timestamp - b.timestamp);
 }
 function indexSession(session, sessionId) {
     const items = timeline(session);
-    const preview = items.find(x => x.transcription)?.question || items[0]?.answer || '';
+    const answered = items.filter(i => !i.unanswered);
+    const preview = answered.find(x => x.transcription)?.question || answered[0]?.answer || items[0]?.question || '';
     const usage = Array.isArray(session.usage)
         ? session.usage
         : items.map(i => ({
@@ -20,7 +32,7 @@ function indexSession(session, sessionId) {
               source: i.source,
               model: i.model || 'Unrecorded',
               provider: 'Unrecorded',
-              status: 'answered',
+              status: i.unanswered ? 'suppressed' : 'answered',
               legacy: true,
           }));
     const summary = {
@@ -35,8 +47,8 @@ function indexSession(session, sessionId) {
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 140),
-        messageCount: session.conversationHistory?.length || 0,
-        screenAnalysisCount: session.screenAnalysisHistory?.length || 0,
+        messageCount: answered.filter(i => i.transcription).length,
+        screenAnalysisCount: answered.filter(i => !i.transcription).length,
         usage,
     };
     const search = [
