@@ -13,6 +13,21 @@ export const unifiedPageStyles = css`
         height: 100%;
     }
 
+    .unified-page,
+    textarea {
+        scrollbar-width: thin;
+        scrollbar-color: var(--scroll-thumb) transparent;
+    }
+    option,
+    optgroup {
+        background: var(--control-bg);
+        color: var(--text-primary);
+    }
+    button:focus-visible,
+    input:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+    }
     .unified-page {
         height: 100%;
         overflow-y: auto;
@@ -100,14 +115,17 @@ export const unifiedPageStyles = css`
     }
 
     .control {
-        width: 200px;
-        background: var(--bg-elevated);
+        width: 220px;
+        max-width: 100%;
+        background: var(--control-bg);
         color: var(--text-primary);
-        border: 1px solid var(--border);
+        border: 1px solid var(--control-border);
         border-radius: var(--radius-sm);
         padding: 8px 12px;
         font-size: var(--font-size-sm);
-        transition: border-color var(--transition), box-shadow var(--transition);
+        transition:
+            border-color var(--transition),
+            box-shadow var(--transition);
     }
 
     .control:hover:not(:focus) {
@@ -122,14 +140,19 @@ export const unifiedPageStyles = css`
 
     select.control {
         appearance: none;
-        background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%236b6b6b' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3e%3c/svg%3e");
+        background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%23888888' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3e%3c/svg%3e");
         background-position: right 8px center;
         background-repeat: no-repeat;
-        background-size: 12px;
+        background-size: 16px;
         padding-right: 28px;
         cursor: pointer;
     }
 
+    textarea::placeholder,
+    input::placeholder {
+        color: var(--text-muted);
+        opacity: 1;
+    }
     textarea.control {
         width: 100%;
         min-height: 100px;
@@ -165,6 +188,21 @@ export const unifiedPageStyles = css`
     }
 
     @media (max-width: 640px) {
+        .unified-page,
+        textarea {
+            scrollbar-width: thin;
+            scrollbar-color: var(--scroll-thumb) transparent;
+        }
+        option,
+        optgroup {
+            background: var(--control-bg);
+            color: var(--text-primary);
+        }
+        button:focus-visible,
+        input:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+        }
         .unified-page {
             padding: var(--space-md);
         }

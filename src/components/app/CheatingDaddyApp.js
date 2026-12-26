@@ -24,90 +24,83 @@ export class CheatingDaddyApp extends LitElement {
         :host {
             display: block;
             width: 100%;
-            height: 100vh;
+            height: 100%;
             overflow: hidden;
-            border-radius: 12px;
-            background: var(--bg-app);
             color: var(--text-primary);
         }
 
-        /* ── Full app shell: top bar + sidebar/content ── */
-
-        .app-shell {
+        .app-shell,
+        .fullscreen {
+            position: relative;
             display: flex;
-            height: calc(100vh - 2px);
-            margin: 1px;
+            height: 100%;
             overflow: hidden;
-            border: 2px solid rgba(255, 255, 255, 0.18);
-            border-radius: 11px;
+            border: 1px solid var(--frame-border);
+            border-radius: 12px;
+            isolation: isolate;
+            background: var(--bg-app);
         }
-
+        .app-shell.maximized {
+            border-radius: 0;
+            border: 0;
+        }
+        .fullscreen > * {
+            flex: 1;
+        }
         .top-drag-bar {
-            position: fixed;
-            top: 0;
-            left: 0;
-            right: 0;
-            z-index: 9999;
+            position: absolute;
+            inset: 0 0 auto;
+            z-index: 10;
             display: flex;
             align-items: center;
+            height: 38px;
+            background: var(--title-bg);
+            border-bottom: 1px solid var(--border);
             -webkit-app-region: drag;
         }
-
-        .top-drag-bar,
-        .live-bar {
-            height: 50px;
-            flex-shrink: 0;
-            background: linear-gradient(#27292e, #1c1e22);
-            border-bottom: 1px solid #45484f;
-        }
-
         .top-drag-bar:not(.hidden) ~ .content {
-            padding-top: 47px;
+            padding-top: 38px;
         }
-
-        .drag-region {
-            flex: 1;
-            height: 100%;
-            -webkit-app-region: drag;
-        }
-
         .top-drag-bar.hidden {
             display: none;
         }
-
-        .traffic-lights {
+        .drag-region {
+            flex: 1;
+            height: 100%;
+            padding-left: 16px;
             display: flex;
             align-items: center;
-            gap: 8px;
-            padding: 0 var(--space-md);
-            height: 100%;
+            gap: 9px;
+            font-size: 12px;
+            font-weight: 600;
         }
-
-        .traffic-light {
+        .window-action {
             -webkit-app-region: no-drag;
-            width: 12px;
-            height: 12px;
-            border-radius: 50%;
-            border: none;
+            display: grid;
+            place-items: center;
+            background: transparent;
+            color: var(--text-primary);
+            width: 46px;
+            height: 100%;
+            border: 0;
             cursor: pointer;
-            padding: 0;
-            transition: opacity 0.15s ease;
         }
-
-        .traffic-light:hover {
-            opacity: 0.8;
+        .window-action:hover {
+            background: var(--bg-hover);
         }
-
-        .traffic-light.close {
-            background: #ff5f57;
+        .window-action.close:hover {
+            background: #c42b1c;
+            color: white;
         }
-
-        .traffic-light.minimize {
-            background: #febc2e;
+        button:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: -3px;
         }
-
-        .traffic-light.maximize {
-            background: #28c840;
+        .live-bar {
+            height: 50px;
+            flex-shrink: 0;
+            background: var(--title-bg);
+            border-bottom: 1px solid var(--border);
         }
 
         .sidebar {
@@ -117,33 +110,19 @@ export class CheatingDaddyApp extends LitElement {
             border-right: 1px solid var(--border);
             display: flex;
             flex-direction: column;
-            padding: 55px 0 var(--space-md) 0;
-            transition:
-                width var(--transition),
-                min-width var(--transition),
-                opacity var(--transition);
+            padding: 54px 0 8px;
         }
-
         .sidebar.hidden {
-            width: 0;
-            min-width: 0;
-            padding: 0;
-            overflow: hidden;
-            border-right: none;
-            opacity: 0;
+            display: none;
         }
-
-        .sidebar-brand {
-            padding: var(--space-sm) var(--space-lg);
-            padding-top: var(--space-md);
-            margin-bottom: var(--space-lg);
-        }
-
-        .sidebar-brand h1 {
-            font-size: var(--font-size-sm);
-            font-weight: var(--font-weight-semibold);
-            color: var(--text-primary);
-            letter-spacing: -0.01em;
+        @media (max-width: 900px) {
+            .sidebar {
+                width: 182px;
+                min-width: 182px;
+            }
+            .sidebar-nav .nav-item {
+                padding-inline: 8px;
+            }
         }
 
         .sidebar-nav {
@@ -314,10 +293,10 @@ export class CheatingDaddyApp extends LitElement {
         }
 
         .live-switch {
-            color: #d4d6db;
-            border: 1px solid #50535a;
+            color: var(--text-primary);
+            border: 1px solid var(--control-border);
             border-radius: 7px;
-            background: #181a1e;
+            background: var(--control-bg);
             padding: 6px 10px;
             font-size: 12px;
             white-space: nowrap;
@@ -369,11 +348,11 @@ export class CheatingDaddyApp extends LitElement {
         .answer-nav button {
             height: 30px;
             padding: 0 9px;
-            background: #181a1e;
-            color: #f4f4f5;
+            background: var(--control-bg);
+            color: var(--text-primary);
             font-size: inherit;
             border-radius: 7px;
-            border: 1px solid #50535a;
+            border: 1px solid var(--control-border);
         }
 
         .answer-nav button:disabled {
@@ -400,7 +379,7 @@ export class CheatingDaddyApp extends LitElement {
         }
 
         .answer-count {
-            color: #dedfe3;
+            color: var(--text-primary);
             font-variant-numeric: tabular-nums;
             text-align: center;
             min-width: 44px;
@@ -470,6 +449,39 @@ export class CheatingDaddyApp extends LitElement {
             }
         }
 
+        .live-bar-text {
+            color: var(--text-secondary);
+        }
+        .live-bar-right > :not(.live-status),
+        .end-session {
+            flex-shrink: 0;
+        }
+        .live-bar-text.clickable {
+            background: transparent;
+            border: none;
+            padding: 6px;
+            font: inherit;
+            font-size: 12px;
+        }
+        .capture-problems {
+            max-height: 32%;
+            overflow-y: auto;
+            overflow-wrap: anywhere;
+        }
+        .compact-label {
+            display: none;
+        }
+        @media (max-width: 900px) {
+            .full-label {
+                display: none;
+            }
+            .compact-label {
+                display: inline;
+            }
+            .live-bar-right {
+                gap: 5px;
+            }
+        }
         /* Content inner */
         .content-inner {
             flex: 1;
@@ -477,6 +489,9 @@ export class CheatingDaddyApp extends LitElement {
             overflow-x: hidden;
         }
 
+        .content-inner > main-view {
+            padding: var(--space-lg);
+        }
         .content-inner.live {
             overflow: hidden;
             display: flex;
@@ -501,12 +516,12 @@ export class CheatingDaddyApp extends LitElement {
         }
 
         ::-webkit-scrollbar-thumb {
-            background: var(--border-strong);
+            background: var(--scroll-thumb);
             border-radius: 3px;
         }
 
         ::-webkit-scrollbar-thumb:hover {
-            background: #444444;
+            background: var(--text-secondary);
         }
     `;
 
@@ -530,6 +545,7 @@ export class CheatingDaddyApp extends LitElement {
         _storageLoaded: { state: true },
         _whisperDownloading: { state: true },
         _localAiDownloadProgress: { state: true },
+        _maximized: { state: true },
         _starting: { state: true },
         _startError: { state: true },
         _captureProblems: { state: true },
@@ -600,6 +616,9 @@ export class CheatingDaddyApp extends LitElement {
 
         if (window.require) {
             const { ipcRenderer } = window.require('electron');
+            ipcRenderer.on('window-maximized', (_, value) => {
+                this._maximized = value;
+            });
             ipcRenderer.on('new-response', (_, response) => this.addNewResponse(response));
             ipcRenderer.on('update-response', (_, response) => this.updateCurrentResponse(response));
             ipcRenderer.on('update-status', (_, status) => this.setStatus(status));
@@ -635,6 +654,7 @@ export class CheatingDaddyApp extends LitElement {
         this._stopTimer();
         if (window.require) {
             const { ipcRenderer } = window.require('electron');
+            ipcRenderer.removeAllListeners('window-maximized');
             ipcRenderer.removeAllListeners('new-response');
             ipcRenderer.removeAllListeners('update-response');
             ipcRenderer.removeAllListeners('update-status');
@@ -716,6 +736,7 @@ export class CheatingDaddyApp extends LitElement {
     // ── Navigation ──
 
     navigate(view, sessionId = null) {
+        if (this._starting || this.sessionActive) return;
         this._historyId = sessionId;
         this.currentView = view;
         this.requestUpdate();
@@ -723,21 +744,33 @@ export class CheatingDaddyApp extends LitElement {
 
     async handleClose() {
         if (this.currentView === 'assistant') {
+            if (this._closing) return;
+            this._closing = true;
             this._autoScreenshots = false;
             cheatingDaddy.stopCapture();
-            if (window.require) {
-                const { ipcRenderer } = window.require('electron');
-                await ipcRenderer.invoke('close-session');
+            try {
+                const result = await window.require('electron').ipcRenderer.invoke('close-session');
+                if (!result.success) throw Error(result.error);
+            } catch (error) {
+                this._startError = 'Unable to close the session cleanly. Restart the app. ' + error.message;
+            } finally {
+                this._closing = false;
+                this._captureProblems = {};
+                this.sessionActive = false;
+                this.statusText = '';
+                this._stopTimer();
+                this.currentView = 'main';
             }
-            this.sessionActive = false;
-            this._stopTimer();
-            this.currentView = 'main';
         } else {
             if (window.require) {
                 const { ipcRenderer } = window.require('electron');
                 await ipcRenderer.invoke('quit-application');
             }
         }
+    }
+
+    async _toggleMaximize() {
+        await window.require('electron').ipcRenderer.invoke('window-toggle-maximize');
     }
 
     async _handleMinimize() {
@@ -758,13 +791,15 @@ export class CheatingDaddyApp extends LitElement {
 
     async handleStart() {
         // The button and Cmd+Enter can both fire while a session is still starting
-        if (this._starting) return;
+        if (this._starting || this.sessionActive || this.currentView !== 'main') return;
         this._starting = true;
         this._startError = '';
         this._captureProblems = {};
 
         try {
             await this._startSession();
+        } catch (error) {
+            this._startError = error.message || 'Could not start the session.';
         } finally {
             this._starting = false;
         }
@@ -823,13 +858,10 @@ export class CheatingDaddyApp extends LitElement {
     }
 
     async handleSendText(message) {
+        this.setCaptureProblem('message', '');
         const result = await window.cheatingDaddy.sendTextMessage(message);
-        if (!result.success) {
-            this.setStatus('Error sending message: ' + result.error);
-        } else {
-            this.setStatus('Message sent...');
-            this._awaitingNewResponse = true;
-        }
+        if (!result.success && this.sessionActive) this.setCaptureProblem('message', 'Could not send message: ' + result.error);
+        return result.success;
     }
 
     handleResponseIndexChanged(e) {
@@ -848,6 +880,7 @@ export class CheatingDaddyApp extends LitElement {
         if (changedProperties.has('currentView') && window.require) {
             const { ipcRenderer } = window.require('electron');
             if (!this._isLiveMode() && this._autoScreenshots) this.toggleAutoScreenshots();
+            this.shadowRoot.querySelector('.content-inner')?.scrollTo({ top: 0, behavior: 'instant' });
             ipcRenderer.send('view-changed', this.currentView);
         }
     }
@@ -948,6 +981,7 @@ export class CheatingDaddyApp extends LitElement {
     }
 
     renderSidebar() {
+        if (this._isLiveMode()) return '';
         const items = [
             {
                 id: 'main',
@@ -1047,13 +1081,11 @@ export class CheatingDaddyApp extends LitElement {
 
         return html`
             <div class="sidebar ${this._isLiveMode() ? 'hidden' : ''}">
-                <div class="sidebar-brand">
-                    <h1>Cheating Daddy</h1>
-                </div>
                 <nav class="sidebar-nav">
                     ${items.map(
                         item => html`
                             <button
+                                ?disabled=${this._starting}
                                 class="nav-item ${this.currentView === item.id ? 'active' : ''}"
                                 @click=${() => this.navigate(item.id)}
                                 title=${item.label}
@@ -1123,7 +1155,7 @@ export class CheatingDaddyApp extends LitElement {
                         ?disabled=${!this.responses.length}
                         @click=${() => this.shadowRoot.querySelector('assistant-view')?.jumpToLatest()}
                     >
-                        Jump to latest ↓
+                        <span class="full-label">Jump to latest ↓</span><span class="compact-label">Latest ↓</span>
                     </button>
                 </nav>
                 <div class="live-bar-right">
@@ -1143,9 +1175,10 @@ export class CheatingDaddyApp extends LitElement {
                         title="Check every 5 seconds and send changed screens to the selected model when idle"
                         @click=${this.toggleAutoScreenshots}
                     >
-                        ${this._autoScreenshots ? '● Auto screen · 5s' : 'Auto screenshots · Off'}
+                        <span class="full-label">${this._autoScreenshots ? '● Auto screen · 5s' : 'Auto screenshots · Off'}</span
+                        ><span class="compact-label">${this._autoScreenshots ? 'Auto · 5s' : 'Auto · Off'}</span>
                     </button>
-                    <span class="live-bar-text clickable" @click=${() => this.handleHideToggle()}>[hide]</span>
+                    <button class="live-bar-text clickable" @click=${this.handleHideToggle}>Hide</button>
                 </div>
             </div>
         `;
@@ -1170,22 +1203,44 @@ export class CheatingDaddyApp extends LitElement {
     }
 
     render() {
+        if (!this._storageLoaded) return html`<div class="fullscreen"></div>`;
         // Onboarding is fullscreen, no sidebar
         if (this.currentView === 'onboarding') {
-            return html` <div class="fullscreen">${this.renderCurrentView()}</div> `;
+            return html`<div class="fullscreen">
+                ${this.renderCurrentView()}
+                <div class="top-drag-bar">
+                    <div class="drag-region">Cheating Daddy</div>
+                    <button class="window-action close" title="Close" aria-label="Close" @click=${this.handleClose}>✕</button>
+                </div>
+            </div>`;
         }
 
         const isLive = this._isLiveMode();
 
         return html`
-            <div class="app-shell">
+            <div class="app-shell ${this._maximized ? 'maximized' : ''}">
                 <div class="top-drag-bar ${isLive ? 'hidden' : ''}">
-                    <div class="traffic-lights">
-                        <button class="traffic-light close" @click=${() => this.handleClose()} title="Close"></button>
-                        <button class="traffic-light minimize" @click=${() => this._handleMinimize()} title="Minimize"></button>
-                        <button class="traffic-light maximize" title="Maximize"></button>
-                    </div>
-                    <div class="drag-region"></div>
+                    <div class="drag-region">Cheating Daddy</div>
+                    <button class="window-action" @click=${this._handleMinimize} title="Minimize" aria-label="Minimize">
+                        <svg width="12" height="12" viewBox="0 0 12 12"><path d="M1 6.5h10" stroke="currentColor" /></svg>
+                    </button>
+                    <button
+                        class="window-action"
+                        @click=${this._toggleMaximize}
+                        title=${this._maximized ? 'Restore' : 'Maximize'}
+                        aria-label=${this._maximized ? 'Restore' : 'Maximize'}
+                    >
+                        <svg width="12" height="12" viewBox="0 0 12 12">
+                            <path
+                                d=${this._maximized ? 'M3.5 3.5v-2h7v7h-2 M1.5 3.5h7v7h-7Z' : 'M1.5 1.5h9v9h-9Z'}
+                                fill="none"
+                                stroke="currentColor"
+                            />
+                        </svg>
+                    </button>
+                    <button class="window-action close" @click=${this.handleClose} title="Close" aria-label="Close">
+                        <svg width="12" height="12" viewBox="0 0 12 12"><path d="M1 1l10 10M1 11L11 1" stroke="currentColor" /></svg>
+                    </button>
                 </div>
                 ${this.renderSidebar()}
                 <div class="content">

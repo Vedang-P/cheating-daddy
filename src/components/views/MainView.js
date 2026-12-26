@@ -51,15 +51,21 @@ export class MainView extends LitElement {
         }
 
         :host {
-            height: 100%;
+            box-sizing: border-box;
+            min-height: 100%;
             display: flex;
             flex-direction: column;
             align-items: center;
-            justify-content: center;
-            padding: var(--space-xl) var(--space-lg);
+            justify-content: safe center;
         }
 
+        option,
+        optgroup {
+            background: var(--control-bg);
+            color: var(--text-primary);
+        }
         .form-wrapper {
+            flex-shrink: 0;
             width: 100%;
             max-width: 420px;
             display: flex;
@@ -75,7 +81,7 @@ export class MainView extends LitElement {
         }
 
         .page-title .mode-suffix {
-            opacity: 0.5;
+            color: var(--text-secondary);
         }
 
         .page-subtitle {
@@ -350,8 +356,8 @@ export class MainView extends LitElement {
         .start-button {
             position: relative;
             overflow: hidden;
-            background: #e8e8e8;
-            color: #111111;
+            background: var(--btn-primary-bg);
+            color: var(--btn-primary-text);
             border: none;
             padding: 12px var(--space-md);
             border-radius: var(--radius-sm);
@@ -458,8 +464,9 @@ export class MainView extends LitElement {
             display: inline-flex;
             align-items: center;
             gap: 2px;
-            opacity: 0.5;
+            opacity: 0.77;
             font-family: var(--font-mono);
+            font-size: 12px;
         }
 
         /* ── Divider ── */
@@ -584,8 +591,7 @@ export class MainView extends LitElement {
             z-index: 10000;
             display: flex;
             align-items: center;
-            justify-content: center;
-            padding: var(--space-lg);
+            justify-content: safe center;
             background: rgba(0, 0, 0, 0.62);
         }
 
@@ -688,8 +694,8 @@ export class MainView extends LitElement {
         }
 
         .help-cloud-btn {
-            background: #e8e8e8;
-            color: #111111;
+            background: var(--btn-primary-bg);
+            color: var(--btn-primary-text);
             border: none;
             padding: 10px var(--space-md);
             border-radius: var(--radius-sm);
@@ -867,7 +873,8 @@ export class MainView extends LitElement {
 
     async _loadFromStorage() {
         try {
-            const prefs = await cheatingDaddy.storage.getPreferences();
+            const [prefs, keys] = await Promise.all([cheatingDaddy.storage.getPreferences(), cheatingDaddy.storage.getKeybinds()]);
+            this._shortcut = keys?.nextStep || (cheatingDaddy.isMacOS ? 'Cmd+Enter' : 'Ctrl+Enter');
 
             // The main process maps modes this version no longer has (Gemini, cloud) to OpenCode
             this._mode = ['opencode', 'claude', 'codex', 'local'].includes(prefs.providerMode) ? prefs.providerMode : 'opencode';
@@ -1114,8 +1121,14 @@ export class MainView extends LitElement {
             return;
         }
 
-        const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
-        if ((isMac ? e.metaKey : e.ctrlKey) && e.key === 'Enter') {
+        if (
+            !e.isComposing &&
+            !e.repeat &&
+            !e.altKey &&
+            !e.shiftKey &&
+            e.key === 'Enter' &&
+            ((e.ctrlKey && this._shortcut === 'Ctrl+Enter') || (e.metaKey && this._shortcut === 'Cmd+Enter'))
+        ) {
             e.preventDefault();
             this._handleStart();
         }
@@ -1218,54 +1231,10 @@ export class MainView extends LitElement {
     // ── Render helpers ──
 
     _renderStartButton() {
-        const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
         // Every mode prepares Whisper (and checks its service) before the session starts
         const isDownloading = this.downloadProgress.active;
         const percentage = this.downloadProgress.percentage;
         const hasPercentage = Number.isFinite(percentage);
-
-        const cmdIcon = html`<svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="3"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-        >
-            <path
-                d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"
-            />
-        </svg>`;
-        const ctrlIcon = html`<svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="3"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-        >
-            <path d="M6 15l6-6 6 6" />
-        </svg>`;
-        const enterIcon = html`<svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="3"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-        >
-            <path d="M9 10l-5 5 5 5" />
-            <path d="M20 4v7a4 4 0 0 1-4 4H4" />
-        </svg>`;
 
         return html`
             <button
@@ -1285,7 +1254,7 @@ export class MainView extends LitElement {
                 }
                 <span class="btn-label">
                     ${isDownloading ? (hasPercentage ? `${percentage}%` : 'Preparing...') : this.isInitializing ? 'Starting...' : 'Start Session'}
-                    ${isDownloading || this.isInitializing ? '' : html`<span class="shortcut-hint">${isMac ? cmdIcon : ctrlIcon}${enterIcon}</span>`}
+                    ${isDownloading || this.isInitializing ? '' : html`<span class="shortcut-hint">${this._shortcut}</span>`}
                 </span>
             </button>
             ${
@@ -1459,10 +1428,12 @@ export class MainView extends LitElement {
     }
     async _loadCodex(force = false) {
         if (!force) this._codexInfo = null;
+        const id = (this._codexRequest = (this._codexRequest || 0) + 1);
         try {
-            this._codexInfo = await cheatingDaddy.inspectCodex(force);
+            const info = await cheatingDaddy.inspectCodex(force);
+            if (id === this._codexRequest) this._codexInfo = info;
         } catch (e) {
-            this._codexInfo = { error: e.message, models: [] };
+            if (id === this._codexRequest) this._codexInfo = { error: e.message, models: [] };
         }
     }
 

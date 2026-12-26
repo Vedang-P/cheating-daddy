@@ -9,6 +9,7 @@ export class AssistantView extends LitElement {
 
         :host {
             height: 100%;
+            min-height: 0;
             display: flex;
             flex-direction: column;
         }
@@ -405,12 +406,12 @@ export class AssistantView extends LitElement {
         if (textInput && textInput.value.trim()) {
             const message = textInput.value.trim();
             textInput.value = '';
-            await this.onSendText(message);
+            if ((await this.onSendText(message)) === false && !textInput.value) textInput.value = message;
         }
     }
 
     handleTextKeydown(e) {
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && !e.repeat) {
             e.preventDefault();
             this.handleSendText();
         }
@@ -430,7 +431,7 @@ export class AssistantView extends LitElement {
 
     _startWaveformAnimation() {
         const canvas = this.shadowRoot.querySelector('.analyze-canvas');
-        if (!canvas) return;
+        if (!canvas || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
         const ctx = canvas.getContext('2d');
         const dpr = window.devicePixelRatio || 1;
 

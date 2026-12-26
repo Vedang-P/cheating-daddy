@@ -1,7 +1,7 @@
 {
     "name": "cheating-daddy",
     "productName": "cheating-daddy",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "description": "Desktop AI assistant for Windows with Codex, Claude, OpenCode and local models",
     "main": "src/index.js",
     "scripts": {
@@ -14,6 +14,7 @@
         "smoke:opencode": "node scripts/opencode-smoke.js",
         "smoke:claude": "node scripts/claude-smoke.js",
         "smoke:activity": "electron scripts/activity-smoke.js",
+        "smoke:windows": "electron scripts/windows-smoke.js",
         "smoke:math": "electron scripts/math-smoke.js",
         "lint": "echo \"No linting configured\""
     },

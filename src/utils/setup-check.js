@@ -30,7 +30,13 @@ const HOME_ACTION = { type: 'home', label: 'Go to Home' };
 function screenCheck(status, platform = process.platform) {
     const title = 'Screen & System Audio Recording';
     if (platform !== 'darwin') {
-        return { id: 'screen', title: 'Screen recording', status: 'info', detail: 'Your system asks for it when a session starts.' };
+        return {
+            id: 'screen',
+            title: 'Screen recording',
+            status: 'info',
+            detail:
+                platform === 'win32' ? 'Windows starts screen capture when you start a session.' : 'Your system asks for it when a session starts.',
+        };
     }
     if (status === 'granted') {
         return { id: 'screen', title, status: 'ok', detail: "Allowed, so screenshots and the other side's audio work." };
@@ -49,7 +55,11 @@ function microphoneCheck(status, audioMode, platform = process.platform) {
     const title = 'Microphone';
     const usesMic = audioMode === 'mic_only' || audioMode === 'both';
     if (platform !== 'darwin') {
-        const detail = usesMic ? 'Your system asks for it when a session starts.' : 'Not used: Settings has the audio set to Speaker Only.';
+        const detail = usesMic
+            ? platform === 'win32'
+                ? 'Allow desktop apps to use the microphone in Windows privacy settings.'
+                : 'Your system asks for it when a session starts.'
+            : 'Not used: Settings has the audio set to Speaker Only.';
         return { id: 'microphone', title, status: 'info', detail };
     }
     const needs = usesMic ? "your microphone and the other side's audio" : "the other side's audio (macOS checks Microphone for it)";
@@ -97,7 +107,12 @@ function systemAudioCheck(result, audioMode, platform = process.platform) {
 function whisperCheck(modelName, downloaded) {
     const label = WHISPER_LABELS[modelName] || modelName;
     if (downloaded) {
-        return { id: 'whisper', title: 'Speech to text', status: 'ok', detail: `${label} is downloaded. Speech is turned into text on this computer.` };
+        return {
+            id: 'whisper',
+            title: 'Speech to text',
+            status: 'ok',
+            detail: `${label} is downloaded. Speech is turned into text on this computer.`,
+        };
     }
     return { id: 'whisper', title: 'Speech to text', status: 'info', detail: `${label} downloads the first time you start a session.` };
 }

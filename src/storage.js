@@ -23,7 +23,7 @@ const DEFAULT_PREFERENCES = {
     selectedImageQuality: 'medium',
     advancedMode: false,
     audioMode: 'speaker_only',
-    fontSize: 'medium',
+    fontSize: 20,
     backgroundTransparency: 0.8,
     localLlmModel: 'unsloth/Qwen3.5-4B-GGUF:Q4_K_M',
     whisperModel: 'tiny.en',
@@ -120,6 +120,7 @@ function needsReset() {
 // Wipe and reinitialize the config directory
 function resetConfigDir() {
     sessionIndex.clear();
+    pendingRows.clear();
     const configDir = getConfigDir();
 
     console.log('Resetting config directory...');
@@ -177,6 +178,8 @@ function updateConfig(key, value) {
 function getPreferences() {
     const saved = readJsonFile(getPreferencesPath(), {});
     const preferences = { ...DEFAULT_PREFERENCES, ...saved };
+    if (!Number.isFinite(preferences.fontSize) || preferences.fontSize < 12 || preferences.fontSize > 32)
+        preferences.fontSize = DEFAULT_PREFERENCES.fontSize;
     const legacyWhisperModels = {
         'Xenova/whisper-tiny': 'tiny.en',
         'Xenova/whisper-base': 'base.en',
@@ -221,9 +224,26 @@ function getSessionPath(sessionId) {
 }
 
 const sessionIndex = new Map();
+// Concurrent searches share reads. An edit, deletion or reset invalidates pending reads too.
+const pendingRows = new Map();
+function readRow(id) {
+    if (pendingRows.has(id)) return pendingRows.get(id);
+    const pending = fs.promises
+        .readFile(getSessionPath(id), 'utf8')
+        .then(raw => {
+            if (pendingRows.get(id) === pending) sessionIndex.set(id, require('./utils/activity').indexSession(JSON.parse(raw), id));
+        })
+        .catch(() => {})
+        .finally(() => {
+            if (pendingRows.get(id) === pending) pendingRows.delete(id);
+        });
+    pendingRows.set(id, pending);
+    return pending;
+}
 function saveSession(sessionId, data) {
     const file = getSessionPath(sessionId);
     sessionIndex.delete(sessionId);
+    pendingRows.delete(sessionId);
     return writeJsonFile(file, { ...data, sessionId, createdAt: Number(sessionId), lastUpdated: Date.now() });
 }
 function editSession(sessionId, patch) {
@@ -232,6 +252,7 @@ function editSession(sessionId, patch) {
     if (typeof patch?.title === 'string') session.title = patch.title.trim().slice(0, 120);
     if (typeof patch?.pinned === 'boolean') session.pinned = patch.pinned;
     sessionIndex.delete(sessionId);
+    pendingRows.delete(sessionId);
     return writeJsonFile(getSessionPath(sessionId), session);
 }
 
@@ -240,31 +261,29 @@ function getSession(sessionId) {
 }
 
 async function getAllSessions(query = '') {
-    const { indexSession } = require('./utils/activity');
     const files = await fs.promises.readdir(getHistoryDir());
     const ids = files
         .filter(f => /^\d{1,16}\.json$/.test(f))
         .map(f => f.slice(0, -5))
         .sort((a, b) => Number(b) - Number(a));
     const term = typeof query === 'string' ? query.slice(0, 250).trim().toLowerCase() : '';
+    const missing = ids.filter(id => !sessionIndex.has(id));
+    let next = 0;
+    const worker = async () => {
+        while (next < missing.length) await readRow(missing[next++]);
+    };
+    await Promise.all(Array.from({ length: Math.min(4, missing.length) }, worker));
     const matches = [];
     for (const id of ids) {
-        if (!sessionIndex.has(id)) {
-            try {
-                const record = JSON.parse(await fs.promises.readFile(getSessionPath(id), 'utf8'));
-                sessionIndex.set(id, indexSession(record, id));
-            } catch {
-                continue;
-            }
-        }
         const row = sessionIndex.get(id);
-        if (!term || row.search.includes(term)) matches.push(row.summary);
+        if (row && (!term || row.search.includes(term))) matches.push(row.summary);
     }
     return matches;
 }
 
 function deleteSession(sessionId) {
     sessionIndex.delete(sessionId);
+    pendingRows.delete(sessionId);
     const sessionPath = getSessionPath(sessionId);
     try {
         if (fs.existsSync(sessionPath)) {
@@ -279,6 +298,7 @@ function deleteSession(sessionId) {
 
 function deleteAllSessions() {
     sessionIndex.clear();
+    pendingRows.clear();
     const historyDir = getHistoryDir();
     try {
         if (fs.existsSync(historyDir)) {

@@ -11,6 +11,17 @@ const storage = require('./storage');
 let mainWindow = null;
 let isQuitting = false;
 
+// A second desktop launch restores the same session instead of competing for its files and shortcuts.
+if (process.platform === 'win32') {
+    if (!app.requestSingleInstanceLock()) process.exit(0);
+    app.on('second-instance', () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+    });
+}
+
 function endSession() {
     closeActiveSession().catch(error => console.error('Error closing session:', error));
 }
@@ -126,7 +137,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:set-preferences', async (event, preferences) => {
         try {
-            storage.setPreferences(preferences);
+            if (!storage.setPreferences(preferences)) return { success: false };
             return { success: true };
         } catch (error) {
             console.error('Error setting preferences:', error);
@@ -156,7 +167,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:set-keybinds', async (event, keybinds) => {
         try {
-            storage.setKeybinds(keybinds);
+            if (!storage.setKeybinds(keybinds)) return { success: false };
             return { success: true };
         } catch (error) {
             console.error('Error setting keybinds:', error);
@@ -196,7 +207,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:delete-all-sessions', async () => {
         try {
-            storage.deleteAllSessions();
+            if (!storage.deleteAllSessions()) return { success: false };
             return { success: true };
         } catch (error) {
             console.error('Error deleting all sessions:', error);
@@ -252,8 +263,7 @@ function setupGeneralIpcHandlers() {
 
     ipcMain.on('update-keybinds', (event, newKeybinds) => {
         if (mainWindow && newKeybinds && typeof newKeybinds === 'object') {
-            // Also save to storage
-            storage.setKeybinds(newKeybinds);
+            // Preferences were already persisted by Settings.
             updateGlobalShortcuts(newKeybinds, mainWindow, sendToRenderer, endSession);
         }
     });

@@ -64,7 +64,7 @@ export class AICustomizeView extends LitElement {
                 color: var(--text-primary);
             }
             .style-options button[aria-pressed='true'] {
-                color: white;
+                color: var(--btn-primary-text);
                 background: var(--accent);
             }
             .style-help {
@@ -91,7 +91,7 @@ export class AICustomizeView extends LitElement {
             }
             button.primary {
                 background: var(--accent);
-                color: white;
+                color: var(--btn-primary-text);
             }
             button.primary:hover {
                 background: var(--accent-hover);
@@ -208,10 +208,33 @@ export class AICustomizeView extends LitElement {
         this.onProfileChange(e.target.value);
     }
 
-    async _saveContext(val) {
+    _saveContext(val) {
         this._context = val;
-        const result = await cheatingDaddy.storage.updatePreference('customPrompt', val);
-        if (!result.success) this._error = 'Could not save custom instructions.';
+        clearTimeout(this.contextTimer);
+        this.contextTimer = setTimeout(() => this._flushContext(), 180);
+    }
+
+    _flushContext() {
+        if (!this.contextTimer) return;
+        clearTimeout(this.contextTimer);
+        this.contextTimer = null;
+        const failed = () => {
+            this._error = 'Could not save custom instructions.';
+        };
+        cheatingDaddy.storage.updatePreference('customPrompt', this._context).then(r => {
+            if (!r.success) failed();
+        }, failed);
+    }
+
+    connectedCallback() {
+        super.connectedCallback();
+        this.flushOnExit = () => this._flushContext();
+        window.addEventListener('beforeunload', this.flushOnExit);
+    }
+    disconnectedCallback() {
+        window.removeEventListener('beforeunload', this.flushOnExit);
+        this._flushContext();
+        super.disconnectedCallback();
     }
 
     async _importResume() {
@@ -331,7 +354,7 @@ export class AICustomizeView extends LitElement {
             <div class="unified-page">
                 <div class="unified-wrap">
                     <div>
-                        <div class="page-title">AI Context</div>
+                        <div class="page-title">AI Customization</div>
                     </div>
 
                     <section class="surface">
@@ -351,6 +374,7 @@ export class AICustomizeView extends LitElement {
                                     placeholder="Role requirements, preferred tone, constraints…"
                                     .value=${this._context}
                                     @input=${e => this._saveContext(e.target.value)}
+                                    @blur=${this._flushContext}
                                 ></textarea>
                                 <div class="form-help">Add preferences such as “Include a worked example” or “Use numbered steps.”</div>
                             </div>

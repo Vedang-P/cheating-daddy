@@ -7,10 +7,13 @@ const dir = process.env.ACTIVITY_BUILD || path.resolve(__dirname, '..');
 const storage = require(path.join(dir, 'src/storage'));
 const home = fs.mkdtempSync(path.join(require('os').tmpdir(), 'activity-test-'));
 const original = process.env.HOME;
+app.setPath('userData', home);
 const pause = ms => new Promise(r => setTimeout(r, ms));
 app.whenReady()
     .then(async () => {
         process.env.HOME = home;
+        // On Windows os.homedir() reads the native profile path even if HOME is set.
+        require('node:os').homedir = () => home;
         assert(storage.getConfigDir().startsWith(home + path.sep));
         const id = String(Date.now() - 120000);
         const now = Date.now();
@@ -104,6 +107,10 @@ app.whenReady()
     });
 function finish(code) {
     process.env.HOME = original;
-    fs.rmSync(home, { recursive: true, force: true });
+    app.once('quit', () => {
+        try {
+            fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+        } catch {}
+    });
     app.exit(code);
 }

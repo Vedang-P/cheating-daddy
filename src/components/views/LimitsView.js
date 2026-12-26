@@ -124,11 +124,11 @@ class LimitsView extends LitElement {
                 font-weight: 550;
             }
             .link {
-                color: #77aff5;
+                color: var(--link);
                 padding: 0;
             }
             .selected {
-                color: #77aff5;
+                color: var(--link);
                 font-size: 11px;
                 margin-left: 6px;
             }
@@ -194,7 +194,7 @@ class LimitsView extends LitElement {
                 <strong>Shared allowance</strong><small>Checked ${this.stamp.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</small>
             </div>
             ${
-                d.windows.length
+                d.windows?.length
                     ? html`<div class="windows">
                           ${d.windows.map(w => {
                               const left = Number((100 - w.used).toFixed(1));
@@ -214,7 +214,7 @@ class LimitsView extends LitElement {
             </div>
             <div class="models">
                 <div class="row"><strong>Model · ${d.effort} effort</strong><small>Estimated call time</small></div>
-                ${[...d.models]
+                ${[...(d.models || [])]
                     .sort((a, b) => Number(b.value === d.selected) - Number(a.value === d.selected))
                     .map(
                         m =>

@@ -197,7 +197,7 @@ async function startDesktopCapture(audioMode, generation) {
                 width: { ideal: 1920 },
                 height: { ideal: 1080 },
             },
-            audio: !isMacOS && audioMode !== 'mic_only' && {echoCancellation:false, noiseSuppression:false,autoGainControl:false},
+            audio: !isMacOS && audioMode !== 'mic_only' && { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
         });
         if (wasStopped()) {
             stream.getTracks().forEach(track => track.stop());
@@ -211,18 +211,27 @@ async function startDesktopCapture(audioMode, generation) {
         });
         if (!isMacOS && audioMode !== 'mic_only') {
             const track = stream.getAudioTracks()[0];
-            const lost = () => { if (mediaStream === stream) reportCaptureProblem('audio','System audio unavailable. Check your Windows output device and restart the session.'); };
+            const lost = () => {
+                if (mediaStream === stream)
+                    reportCaptureProblem('audio', 'System audio unavailable. Check your Windows output device and restart the session.');
+            };
             if (!track) lost();
             else {
-                track.addEventListener('ended',lost);
-                setupWindowsLoopbackProcessing();
+                track.addEventListener('ended', lost);
+                try {
+                    setupSystemAudioProcessing();
+                } catch (error) {
+                    reportCaptureProblem('audio', 'System audio could not start: ' + error.message);
+                }
             }
         }
     } catch (error) {
         if (wasStopped()) return;
         reportCaptureProblem(
             'screen',
-            !isMacOS ? `Windows screen capture failed (${error.message}). Check your display and restart the session.` : `Screen capture failed, so screenshots will not work (${error.message}). Allow it in System Settings > Privacy & Security > Screen & System Audio Recording (with npm start it may be listed as your terminal app), then quit and reopen.`
+            !isMacOS
+                ? `Windows screen capture failed (${error.message}). Check your display and restart the session.`
+                : `Screen capture failed, so screenshots will not work (${error.message}). Allow it in System Settings > Privacy & Security > Screen & System Audio Recording (with npm start it may be listed as your terminal app), then quit and reopen.`
         );
     }
 
@@ -242,13 +251,18 @@ async function startDesktopCapture(audioMode, generation) {
                 stream.getTracks().forEach(track => track.stop());
                 return;
             }
-            setupLinuxMicProcessing(stream);
+            stream.getAudioTracks()[0]?.addEventListener('ended', () => {
+                if (micStream === stream) reportCaptureProblem('mic', 'Microphone disconnected. Reconnect it and restart the session.');
+            });
+            setupMicProcessing(stream);
             console.log('Microphone capture started');
         } catch (error) {
             if (wasStopped()) return;
             reportCaptureProblem(
                 'mic',
-                !isMacOS ? `Allow desktop apps to use the microphone in Windows privacy settings (${error.message}).` : `Microphone capture failed (${error.message}). Allow it in System Settings > Privacy & Security > Microphone (with npm start it may be listed as your terminal app).`
+                !isMacOS
+                    ? `Allow desktop apps to use the microphone in Windows privacy settings (${error.message}).`
+                    : `Microphone capture failed (${error.message}). Allow it in System Settings > Privacy & Security > Microphone (with npm start it may be listed as your terminal app).`
             );
         }
     }
@@ -284,7 +298,7 @@ async function startCapture(imageQuality = 'medium', audioMode = 'speaker_only')
                 console.log('Linux system audio capture via getDisplayMedia succeeded');
 
                 // Setup audio processing for Linux system audio
-                setupLinuxSystemAudioProcessing();
+                setupSystemAudioProcessing();
             } catch (systemAudioError) {
                 console.warn('System audio via getDisplayMedia failed, trying screen-only capture:', systemAudioError);
 
@@ -317,7 +331,7 @@ async function startCapture(imageQuality = 'medium', audioMode = 'speaker_only')
                     console.log('Linux microphone capture started');
 
                     // Setup audio processing for microphone on Linux
-                    setupLinuxMicProcessing(micStream);
+                    setupMicProcessing(micStream);
                 } catch (micError) {
                     console.warn('Failed to get microphone access on Linux:', micError);
                     // Continue without microphone if permission denied
@@ -342,7 +356,7 @@ async function startCapture(imageQuality = 'medium', audioMode = 'speaker_only')
     }
 }
 
-function setupLinuxMicProcessing(stream) {
+function setupMicProcessing(stream) {
     // Microphone audio processing (used on every platform). Both are kept so stopCapture can release the microphone.
     micStream = stream;
     micAudioContext = new AudioContext({ sampleRate: SAMPLE_RATE });
@@ -359,21 +373,8 @@ function setupLinuxMicProcessing(stream) {
     micAudioProcessor = micProcessor;
 }
 
-function setupLinuxSystemAudioProcessing() {
-    // Setup system audio processing for Linux (from getDisplayMedia)
-    audioContext = new AudioContext({ sampleRate: SAMPLE_RATE });
-    const source = audioContext.createMediaStreamSource(mediaStream);
-    audioProcessor = audioContext.createScriptProcessor(BUFFER_SIZE, 1, 1);
-    const sendChunks = createAudioChunker('send-audio-content');
-
-    audioProcessor.onaudioprocess = e => sendChunks(e.inputBuffer.getChannelData(0));
-
-    source.connect(audioProcessor);
-    audioProcessor.connect(audioContext.destination);
-}
-
-function setupWindowsLoopbackProcessing() {
-    // Setup audio processing for Windows loopback audio only
+function setupSystemAudioProcessing() {
+    // Setup system audio processing from getDisplayMedia
     audioContext = new AudioContext({ sampleRate: SAMPLE_RATE });
     const source = audioContext.createMediaStreamSource(mediaStream);
     audioProcessor = audioContext.createScriptProcessor(BUFFER_SIZE, 1, 1);
@@ -400,10 +401,11 @@ function failScreenshot(message) {
 }
 
 async function captureManualScreenshot(imageQuality = null) {
+    const generation = captureGeneration;
     try {
         await captureScreenshot(MANUAL_SCREENSHOT_PROMPT, () => true, { imageQuality });
     } catch (error) {
-        failScreenshot(error.message);
+        if (generation === captureGeneration) failScreenshot(error.message);
     }
 }
 
@@ -420,7 +422,9 @@ async function captureScreenshot(prompt, active, { imageQuality, automatic = fal
     const videoTrack = mediaStream?.getVideoTracks()[0];
     if (!videoTrack || videoTrack.readyState === 'ended') {
         throw new Error(
-            'screen capture is not running. Check Screen & System Audio Recording in System Settings > Privacy & Security, then restart the app.'
+            isMacOS
+                ? 'Check Screen & System Audio Recording in System Settings, then restart the app.'
+                : 'Screen capture is unavailable. Check the display and restart the session.'
         );
     }
 
@@ -575,6 +579,7 @@ ipcRenderer.on('clear-sensitive-data', async () => {
     await storage.clearAll();
 });
 
+ipcRenderer.on('next-step', () => handleShortcut('ctrl+enter'));
 // Handle shortcuts based on current view
 function handleShortcut(shortcutKey) {
     const currentView = cheatingDaddy.getCurrentView();
@@ -583,7 +588,7 @@ function handleShortcut(shortcutKey) {
         if (currentView === 'main') {
             cheatingDaddy.element().handleStart();
         } else if (currentView === 'assistant') {
-            captureManualScreenshot();
+            cheatingDaddy.element().shadowRoot.querySelector('assistant-view')?.handleScreenAnswer();
         }
     }
 }
@@ -782,6 +787,19 @@ const theme = {
         const isLight = (baseRgb.r + baseRgb.g + baseRgb.b) / 3 > 128;
         const adjust = isLight ? this.darkenColor.bind(this) : this.lightenColor.bind(this);
 
+        root.style.colorScheme = isLight ? 'light' : 'dark';
+        const solid = n => {
+            const { r, g, b } = adjust(baseRgb, n);
+            return 'rgb(' + [r, g, b].join(',') + ')';
+        };
+        root.style.setProperty('--title-bg', solid(10));
+        root.style.setProperty('--control-bg', solid(24));
+        root.style.setProperty('--control-border', solid(68));
+        root.style.setProperty('--scroll-thumb', solid(98));
+        root.style.setProperty('--frame-border', solid(55));
+        root.style.setProperty('--link', isLight ? '#17569b' : '#98c6ff');
+        root.style.setProperty('--danger', isLight ? '#a81a26' : '#ff8e8e');
+        this.alpha = alpha;
         const secondary = adjust(baseRgb, 10);
         const tertiary = adjust(baseRgb, 22);
         const hover = adjust(baseRgb, 28);
@@ -817,9 +835,9 @@ const theme = {
         // New design tokens (used by components)
         root.style.setProperty('--text-primary', colors.text);
         root.style.setProperty('--text-secondary', colors.textSecondary);
-        root.style.setProperty('--text-muted', colors.textMuted);
+        root.style.setProperty('--text-muted', 'color-mix(in srgb, ' + colors.text + ' 43%, ' + colors.textMuted + ')');
         root.style.setProperty('--border', colors.border);
-        root.style.setProperty('--border-strong', colors.accent);
+        root.style.setProperty('--border-strong', 'var(--control-border)');
         root.style.setProperty('--accent', colors.btnPrimaryBg);
         root.style.setProperty('--accent-hover', colors.btnPrimaryHover);
 
@@ -856,6 +874,7 @@ const theme = {
             const themeName = prefs.theme || 'dark';
             const alpha = prefs.backgroundTransparency ?? 0.8;
             this.apply(themeName, alpha);
+            document.documentElement.style.setProperty('--response-font-size', this.fontPixels(prefs.fontSize) + 'px');
             return themeName;
         } catch (err) {
             this.apply('dark');
@@ -863,9 +882,14 @@ const theme = {
         }
     },
 
+    fontPixels(value) {
+        const n = Number(value);
+        return Number.isFinite(n) && n >= 12 && n <= 32 ? Math.round(n) : 20;
+    },
+
     async save(themeName) {
         await storage.updatePreference('theme', themeName);
-        this.apply(themeName);
+        this.apply(themeName, this.alpha);
     },
 };
 

@@ -206,7 +206,8 @@ class OpencodeService {
             return;
         }
         this.info = null;
-        const cli = findServiceCli(this.cliDir) || (process.platform === 'win32' && readServiceInfo(this.serviceFile) && findOpencodeBinary());
+        const cli =
+            findServiceCli(this.cliDir) || (process.platform === 'win32' && this.serviceFile === SERVICE_FILE && current && findOpencodeBinary());
         if (!cli) {
             throw new OpencodeError('not_running', "The OpenCode app's background service isn't running. Open the OpenCode app, then try again.");
         }

@@ -67,7 +67,7 @@ const shared = css`
     }
     button[aria-pressed='true'],
     .link {
-        color: #85bbff;
+        color: var(--link);
     }
     .control {
         width: auto;
@@ -103,7 +103,7 @@ const shared = css`
         padding: 11px 0;
     }
     .danger {
-        color: #f58e89;
+        color: var(--danger);
     }
     .growing {
         flex: 1;
@@ -237,6 +237,7 @@ export class HistoryView extends LitElement {
         this.within = '';
         this.limit = 30;
         this.requestId = 0;
+        this.openId = 0;
     }
     connectedCallback() {
         super.connectedCallback();
@@ -245,6 +246,8 @@ export class HistoryView extends LitElement {
     }
     disconnectedCallback() {
         super.disconnectedCallback();
+        this.openId++;
+        this.requestId++;
         clearTimeout(this.delay);
         clearTimeout(this.copyTimer);
     }
@@ -254,12 +257,14 @@ export class HistoryView extends LitElement {
             const list = await cheatingDaddy.storage.getAllSessions(this.query);
             if (id === this.requestId) this.sessions = list;
         } catch {
-            this.error = 'Could not load History.';
+            if (id === this.requestId) this.error = 'Could not load History.';
         }
     }
     async open(id) {
         this.error = '';
-        const s = await cheatingDaddy.storage.getSession(id);
+        const ticket = ++this.openId;
+        const s = await cheatingDaddy.storage.getSession(id).catch(() => null);
+        if (ticket !== this.openId || !this.isConnected) return;
         if (!s) {
             this.error = 'Session unavailable.';
             return;
@@ -277,6 +282,7 @@ export class HistoryView extends LitElement {
         this.shadowRoot.querySelector('.unified-page').scrollTop = 0;
     }
     async back() {
+        this.openId++;
         this.selected = null;
         this.limit = this.listLimit || 30;
         this.error = '';

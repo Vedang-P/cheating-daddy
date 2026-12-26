@@ -21,6 +21,29 @@ if (process.platform === 'darwin') {
     }
 }
 let pointerTimer;
+let liveKeys = [];
+function syncLiveKeys() {
+    for (const entry of liveKeys) {
+        if (!entry.key || entry.registered === liveMode) continue;
+        try {
+            if (liveMode) entry.registered = globalShortcut.register(entry.key, entry.callback);
+            else {
+                globalShortcut.unregister(entry.key);
+                entry.registered = false;
+            }
+        } catch (error) {
+            console.warn('Shortcut unavailable', entry.key, error.message);
+        }
+    }
+}
+function toggleVisibility(win) {
+    if (win.isMinimized?.()) {
+        win.restore();
+        win.show();
+    } else if (win.isVisible()) win.hide();
+    else win.showInactive();
+}
+
 function setClickThrough(mainWindow, enabled, hasBar = true) {
     clearInterval(pointerTimer);
     clickThroughEnabled = enabled;
@@ -38,10 +61,15 @@ function setClickThrough(mainWindow, enabled, hasBar = true) {
     }
     let ignored;
     const refresh = () => {
+        if (mainWindow.isDestroyed() || mainWindow.isVisible?.() === false || mainWindow.isMinimized?.()) return;
         const { x, y } = screen.getCursorScreenPoint();
         const bounds = mainWindow.getContentBounds();
-        // 50px live bar plus the app shell's 1px margin and 2px border.
-        const overBar = x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + Math.round(53 * (mainWindow.webContents.getZoomFactor?.() || 1));
+        // 50px live bar plus the single pixel frame.
+        const overBar =
+            x >= bounds.x &&
+            x < bounds.x + bounds.width &&
+            y >= bounds.y &&
+            y < bounds.y + Math.round(51 * (mainWindow.webContents.getZoomFactor?.() || 1));
         if (ignored === !overBar) return;
         ignored = !overBar;
         mainWindow.setIgnoreMouseEvents(ignored);
@@ -74,8 +102,9 @@ const MIN_WINDOW_SIZE = { width: 700, height: 320 };
 
 // endSession stops whatever session is running; the emergency erase shortcut calls it
 function createWindow(sendToRenderer, endSession) {
-    let windowWidth = DEFAULT_MAIN_WINDOW_SIZE.width;
-    let windowHeight = DEFAULT_MAIN_WINDOW_SIZE.height;
+    const { width, height } = screen.getPrimaryDisplay().workAreaSize;
+    const windowWidth = Math.min(DEFAULT_MAIN_WINDOW_SIZE.width, width);
+    const windowHeight = Math.min(DEFAULT_MAIN_WINDOW_SIZE.height, height);
 
     // A new window always starts on Home, with mouse events enabled
     clickThroughEnabled = false;
@@ -111,8 +140,8 @@ function createWindow(sendToRenderer, endSession) {
         (request, callback) => {
             // The callback must run even when capture is refused, otherwise getDisplayMedia never settles.
             // Passing null rejects the request.
-            desktopCapturer.getSources({ types: ['screen'] }).then(
-                sources => callback(sources.length ? { video: sources[0], ...(request.audioRequested ? {audio: 'loopback'} : {}) } : null),
+            desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }).then(
+                sources => callback(sources.length ? { video: sources[0], ...(request.audioRequested ? { audio: 'loopback' } : {}) } : null),
                 error => {
                     console.error('Could not list screens for capture:', error);
                     callback(null);
@@ -159,6 +188,9 @@ function createWindow(sendToRenderer, endSession) {
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     mainWindow.webContents.on('will-navigate', event => event.preventDefault());
 
+    for (const event of ['maximize', 'unmaximize']) {
+        mainWindow.on(event, () => mainWindow.webContents.send('window-maximized', mainWindow.isMaximized()));
+    }
     mainWindow.loadFile(path.join(__dirname, '../index.html'));
 
     // After window is created, initialize keybinds
@@ -203,7 +235,7 @@ function getDefaultKeybinds() {
         nextResponse: isMac ? 'Cmd+]' : 'Ctrl+]',
         scrollUp: isMac ? 'Cmd+Shift+Up' : 'Ctrl+Shift+Up',
         scrollDown: isMac ? 'Cmd+Shift+Down' : 'Ctrl+Shift+Down',
-        emergencyErase: isMac ? 'Cmd+Shift+E' : 'Ctrl+Shift+E',
+        emergencyErase: isMac ? 'Cmd+Shift+E' : '',
     };
 }
 
@@ -217,50 +249,35 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, endSession)
     const { width, height } = primaryDisplay.workAreaSize;
     const moveIncrement = Math.floor(Math.min(width, height) * 0.1);
 
-    const movementActions = {
-        moveUp: () => {
-            if (!mainWindow.isVisible()) return;
-            const [currentX, currentY] = mainWindow.getPosition();
-            mainWindow.setPosition(currentX, currentY - moveIncrement);
-        },
-        moveDown: () => {
-            if (!mainWindow.isVisible()) return;
-            const [currentX, currentY] = mainWindow.getPosition();
-            mainWindow.setPosition(currentX, currentY + moveIncrement);
-        },
-        moveLeft: () => {
-            if (!mainWindow.isVisible()) return;
-            const [currentX, currentY] = mainWindow.getPosition();
-            mainWindow.setPosition(currentX - moveIncrement, currentY);
-        },
-        moveRight: () => {
-            if (!mainWindow.isVisible()) return;
-            const [currentX, currentY] = mainWindow.getPosition();
-            mainWindow.setPosition(currentX + moveIncrement, currentY);
-        },
+    const move = (dx, dy) => {
+        if (!mainWindow.isVisible() || mainWindow.isMinimized()) return;
+        const bounds = mainWindow.getBounds();
+        const x = bounds.x + dx * moveIncrement,
+            y = bounds.y + dy * moveIncrement;
+        const area = screen.getDisplayNearestPoint({ x: x + Math.floor(bounds.width / 2), y: y + 18 }).workArea;
+        mainWindow.setPosition(
+            Math.min(area.x + area.width - 120, Math.max(area.x + 120 - bounds.width, x)),
+            Math.max(area.y, Math.min(area.y + area.height - 42, y))
+        );
     };
-
-    Object.keys(movementActions).forEach(action => {
-        const keybind = keybinds[action];
-        if (keybind) {
-            try {
-                globalShortcut.register(keybind, movementActions[action]);
-                console.log(`Registered ${action}: ${keybind}`);
-            } catch (error) {
-                console.error(`Failed to register ${action} (${keybind}):`, error);
-            }
-        }
-    });
+    const actions = {
+        moveUp: () => move(0, -1),
+        moveDown: () => move(0, 1),
+        moveLeft: () => move(-1, 0),
+        moveRight: () => move(1, 0),
+        previousResponse: () => sendToRenderer('navigate-previous-response'),
+        nextResponse: () => sendToRenderer('navigate-next-response'),
+        scrollUp: () => sendToRenderer('scroll-response-up'),
+        scrollDown: () => sendToRenderer('scroll-response-down'),
+    };
+    liveKeys = Object.entries(actions).map(([name, callback]) => ({ key: keybinds[name], callback, registered: false }));
+    syncLiveKeys();
 
     // Register toggle visibility shortcut
     if (keybinds.toggleVisibility) {
         try {
             globalShortcut.register(keybinds.toggleVisibility, () => {
-                if (mainWindow.isVisible()) {
-                    mainWindow.hide();
-                } else {
-                    mainWindow.showInactive();
-                }
+                toggleVisibility(mainWindow);
             });
             console.log(`Registered toggleVisibility: ${keybinds.toggleVisibility}`);
         } catch (error) {
@@ -279,76 +296,12 @@ function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, endSession)
     // Register next step shortcut (either starts session or takes screenshot based on view)
     if (keybinds.nextStep) {
         try {
-            globalShortcut.register(keybinds.nextStep, async () => {
-                console.log('Next step shortcut triggered');
-                try {
-                    // Determine the shortcut key format
-                    const isMac = process.platform === 'darwin';
-                    const shortcutKey = isMac ? 'cmd+enter' : 'ctrl+enter';
-
-                    // Use the new handleShortcut function
-                    mainWindow.webContents.executeJavaScript(`
-                        cheatingDaddy.handleShortcut('${shortcutKey}');
-                    `);
-                } catch (error) {
-                    console.error('Error handling next step shortcut:', error);
-                }
+            globalShortcut.register(keybinds.nextStep, () => {
+                if (!mainWindow.isDestroyed()) mainWindow.webContents.send('next-step');
             });
             console.log(`Registered nextStep: ${keybinds.nextStep}`);
         } catch (error) {
             console.error(`Failed to register nextStep (${keybinds.nextStep}):`, error);
-        }
-    }
-
-    // Register previous response shortcut
-    if (keybinds.previousResponse) {
-        try {
-            globalShortcut.register(keybinds.previousResponse, () => {
-                console.log('Previous response shortcut triggered');
-                sendToRenderer('navigate-previous-response');
-            });
-            console.log(`Registered previousResponse: ${keybinds.previousResponse}`);
-        } catch (error) {
-            console.error(`Failed to register previousResponse (${keybinds.previousResponse}):`, error);
-        }
-    }
-
-    // Register next response shortcut
-    if (keybinds.nextResponse) {
-        try {
-            globalShortcut.register(keybinds.nextResponse, () => {
-                console.log('Next response shortcut triggered');
-                sendToRenderer('navigate-next-response');
-            });
-            console.log(`Registered nextResponse: ${keybinds.nextResponse}`);
-        } catch (error) {
-            console.error(`Failed to register nextResponse (${keybinds.nextResponse}):`, error);
-        }
-    }
-
-    // Register scroll up shortcut
-    if (keybinds.scrollUp) {
-        try {
-            globalShortcut.register(keybinds.scrollUp, () => {
-                console.log('Scroll up shortcut triggered');
-                sendToRenderer('scroll-response-up');
-            });
-            console.log(`Registered scrollUp: ${keybinds.scrollUp}`);
-        } catch (error) {
-            console.error(`Failed to register scrollUp (${keybinds.scrollUp}):`, error);
-        }
-    }
-
-    // Register scroll down shortcut
-    if (keybinds.scrollDown) {
-        try {
-            globalShortcut.register(keybinds.scrollDown, () => {
-                console.log('Scroll down shortcut triggered');
-                sendToRenderer('scroll-response-down');
-            });
-            console.log(`Registered scrollDown: ${keybinds.scrollDown}`);
-        } catch (error) {
-            console.error(`Failed to register scrollDown (${keybinds.scrollDown}):`, error);
         }
     }
 
@@ -384,6 +337,7 @@ function setupWindowIpcHandlers(getWindow) {
             const isLiveMode = view === 'assistant';
             const entering = isLiveMode && !liveMode;
             liveMode = isLiveMode;
+            syncLiveKeys();
 
             // The window stays on top everywhere in every view (see createWindow); only click-through follows the view
             if (isLiveMode) {
@@ -402,6 +356,13 @@ function setupWindowIpcHandlers(getWindow) {
         if (liveMode && win && !win.isDestroyed() && event.sender === win.webContents) clickThrough.handler?.();
     });
 
+    ipcMain.handle('window-toggle-maximize', event => {
+        const win = getWindow();
+        if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
+        if (win.isMaximized()) win.unmaximize();
+        else win.maximize();
+    });
+
     ipcMain.handle('window-minimize', () => {
         const mainWindow = getWindow();
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -416,11 +377,7 @@ function setupWindowIpcHandlers(getWindow) {
                 return { success: false, error: 'Window has been destroyed' };
             }
 
-            if (mainWindow.isVisible()) {
-                mainWindow.hide();
-            } else {
-                mainWindow.showInactive();
-            }
+            toggleVisibility(mainWindow);
             return { success: true };
         } catch (error) {
             console.error('Error toggling window visibility:', error);

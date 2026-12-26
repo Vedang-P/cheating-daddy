@@ -88,7 +88,7 @@ export class CustomizeView extends LitElement {
                 width: 100%;
                 height: 4px;
                 border-radius: 2px;
-                background: var(--border);
+                background: var(--control-border);
                 outline: none;
                 cursor: pointer;
             }
@@ -221,7 +221,7 @@ export class CustomizeView extends LitElement {
         try {
             const [prefs, keybinds] = await Promise.all([cheatingDaddy.storage.getPreferences(), cheatingDaddy.storage.getKeybinds()]);
             this.backgroundTransparency = prefs.backgroundTransparency ?? 0.8;
-            this.fontSize = prefs.fontSize ?? 20;
+            this.fontSize = cheatingDaddy.theme.fontPixels(prefs.fontSize);
             this.audioMode = prefs.audioMode ?? 'speaker_only';
             this.customPrompt = prefs.customPrompt ?? '';
             this.theme = prefs.theme ?? 'dark';
@@ -250,6 +250,7 @@ export class CustomizeView extends LitElement {
     getDefaultKeybinds() {
         const isMac = cheatingDaddy.isMacOS || navigator.platform.includes('Mac');
         return {
+            emergencyErase: '',
             moveUp: isMac ? 'Alt+Up' : 'Ctrl+Up',
             moveDown: isMac ? 'Alt+Down' : 'Ctrl+Down',
             moveLeft: isMac ? 'Alt+Left' : 'Ctrl+Left',
@@ -266,6 +267,7 @@ export class CustomizeView extends LitElement {
 
     getKeybindActions() {
         return [
+            { key: 'emergencyErase', name: 'Erase all local data and quit', description: 'Optional. Press Delete to unassign.' },
             { key: 'moveUp', name: 'Move Window Up', description: 'Move the app window up' },
             { key: 'moveDown', name: 'Move Window Down', description: 'Move the app window down' },
             { key: 'moveLeft', name: 'Move Window Left', description: 'Move the app window left' },
@@ -321,9 +323,9 @@ export class CustomizeView extends LitElement {
         this.requestUpdate();
     }
 
-    async handleBackgroundTransparencyChange(e) {
+    // Preview each change immediately. Persist once when a drag or keyboard adjustment ends.
+    handleBackgroundTransparencyChange(e) {
         this.backgroundTransparency = parseFloat(e.target.value);
-        await cheatingDaddy.storage.updatePreference('backgroundTransparency', this.backgroundTransparency);
         this.updateBackgroundAppearance();
         this.requestUpdate();
     }
@@ -333,9 +335,8 @@ export class CustomizeView extends LitElement {
         cheatingDaddy.theme.applyBackgrounds(colors.background, this.backgroundTransparency);
     }
 
-    async handleFontSizeChange(e) {
+    handleFontSizeChange(e) {
         this.fontSize = parseInt(e.target.value, 10);
-        await cheatingDaddy.storage.updatePreference('fontSize', this.fontSize);
         this.updateFontSize();
         this.requestUpdate();
     }
@@ -351,11 +352,16 @@ export class CustomizeView extends LitElement {
     }
 
     handleKeybindFocus(e) {
-        e.target.placeholder = 'Press key combination...';
+        e.target.placeholder = 'Press keys…';
         e.target.select();
     }
 
     handleKeybindInput(e) {
+        if (e.key === 'Tab') return;
+        if (e.key === 'Escape') {
+            e.target.blur();
+            return;
+        }
         e.preventDefault();
         const modifiers = [];
         if (e.ctrlKey) modifiers.push('Ctrl');
@@ -394,7 +400,26 @@ export class CustomizeView extends LitElement {
         if (['Control', 'Meta', 'Alt', 'Shift'].includes(e.key)) return;
 
         const action = e.target.dataset.action;
+        if (!modifiers.length && ['Delete', 'Backspace'].includes(mainKey) && action === 'emergencyErase') {
+            e.target.setCustomValidity('');
+            this.handleKeybindChange(action, '');
+            e.target.blur();
+            return;
+        }
+        if (action === 'emergencyErase' && modifiers.length < 2) return;
+        if (!modifiers.length && !/^F([1-9]|1[0-9]|2[0-4])$/.test(mainKey)) return;
         const keybind = [...modifiers, mainKey].join('+');
+        if (Object.entries(this.keybinds).some(([key, value]) => key !== action && value === keybind)) {
+            e.target.setCustomValidity('Already assigned to another action.');
+            e.target.reportValidity();
+            return;
+        }
+        e.target.setCustomValidity('');
+        if (
+            action === 'emergencyErase' &&
+            !window.confirm('Assign ' + keybind + ' to immediately erase all local data and quit, even from another app?')
+        )
+            return;
         this.handleKeybindChange(action, keybind);
         e.target.value = keybind;
         e.target.blur();
@@ -411,7 +436,13 @@ export class CustomizeView extends LitElement {
     }
 
     async restoreAllSettings() {
-        if (this.isRestoring) return;
+        if (
+            this.isRestoring ||
+            !window.confirm(
+                'Reset capture, appearance, profile and shortcuts, and clear custom instructions? Your history and resume will stay saved.'
+            )
+        )
+            return;
         this.isRestoring = true;
         this.clearStatusMessage = '';
         this.clearStatusType = '';
@@ -427,9 +458,7 @@ export class CustomizeView extends LitElement {
                 backgroundTransparency: 0.8,
                 theme: 'dark',
             };
-            for (const [key, value] of Object.entries(defaults)) {
-                await cheatingDaddy.storage.updatePreference(key, value);
-            }
+            if (!(await cheatingDaddy.storage.setPreferences(defaults)).success) throw Error('Could not save settings.');
 
             // Restore keybinds
             this.keybinds = this.getDefaultKeybinds();
@@ -457,7 +486,7 @@ export class CustomizeView extends LitElement {
             this.updateFontSize();
             await cheatingDaddy.theme.save(defaults.theme);
 
-            this.clearStatusMessage = 'All settings restored to defaults';
+            this.clearStatusMessage = 'Capture, appearance, profile, custom instructions and shortcuts reset';
             this.clearStatusType = 'success';
         } catch (error) {
             console.error('Error restoring settings:', error);
@@ -470,13 +499,17 @@ export class CustomizeView extends LitElement {
     }
 
     async clearLocalData() {
-        if (this.isClearing) return;
+        if (
+            this.isClearing ||
+            !window.confirm('Delete all sessions, saved preferences, resume context and downloaded models? This cannot be undone.')
+        )
+            return;
         this.isClearing = true;
         this.clearStatusMessage = '';
         this.clearStatusType = '';
         this.requestUpdate();
         try {
-            await cheatingDaddy.storage.clearAll();
+            if (!(await cheatingDaddy.storage.clearAll()).success) throw Error('Could not delete local data.');
             this.clearStatusMessage = 'Successfully cleared all local data';
             this.clearStatusType = 'success';
             this.requestUpdate();
@@ -503,14 +536,14 @@ export class CustomizeView extends LitElement {
     renderAudioSection() {
         return html`
             <section class="surface">
-                <div class="surface-title">Audio Input</div>
+                <div class="surface-title">Capture</div>
                 <div class="form-grid">
                     <div class="form-group">
                         <label class="form-label">Audio Mode</label>
                         <select class="control" .value=${this.audioMode} @change=${this.handleAudioModeSelect}>
                             <option value="speaker_only">Speaker Only (Interviewer)</option>
                             <option value="mic_only">Microphone Only (Me)</option>
-                            <option value="both">Both Speaker and Microphone</option>
+                            <option value="both">Speakers and microphone</option>
                         </select>
                     </div>
                     ${
@@ -549,7 +582,7 @@ export class CustomizeView extends LitElement {
                     </div>
                     <div class="form-group slider-wrap">
                         <div class="slider-header">
-                            <label class="form-label">Background Transparency</label>
+                            <label class="form-label">Background opacity</label>
                             <span class="slider-value">${Math.round(this.backgroundTransparency * 100)}%</span>
                         </div>
                         <input
@@ -560,6 +593,7 @@ export class CustomizeView extends LitElement {
                             step="0.01"
                             .value=${this.backgroundTransparency}
                             @input=${this.handleBackgroundTransparencyChange}
+                            @change=${() => cheatingDaddy.storage.updatePreference('backgroundTransparency', this.backgroundTransparency)}
                         />
                     </div>
                     <div class="form-group slider-wrap">
@@ -575,6 +609,7 @@ export class CustomizeView extends LitElement {
                             step="1"
                             .value=${this.fontSize}
                             @input=${this.handleFontSizeChange}
+                            @change=${() => cheatingDaddy.storage.updatePreference('fontSize', this.fontSize)}
                         />
                     </div>
                 </div>
@@ -586,6 +621,10 @@ export class CustomizeView extends LitElement {
         return html`
             <section class="surface">
                 <div class="surface-title">Keyboard Shortcuts</div>
+                <div class="surface-subtitle">
+                    Movement, scrolling and answer navigation apply during a session. Erase is optional and deletes local data immediately. Use two
+                    modifiers and a key to assign it, or Delete to clear it.
+                </div>
                 ${this.getKeybindActions().map(
                     action => html`
                         <div class="keybind-row">
@@ -594,9 +633,15 @@ export class CustomizeView extends LitElement {
                                 type="text"
                                 class="control keybind-input"
                                 .value=${this.keybinds[action.key]}
+                                aria-label=${action.name}
+                                title=${action.description}
+                                placeholder=${action.key === 'emergencyErase' ? 'Unassigned' : ''}
                                 data-action=${action.key}
                                 @keydown=${this.handleKeybindInput}
                                 @focus=${this.handleKeybindFocus}
+                                @blur=${e => {
+                                    e.target.placeholder = action.key === 'emergencyErase' ? 'Unassigned' : '';
+                                }}
                                 readonly
                             />
                         </div>
@@ -615,7 +660,7 @@ export class CustomizeView extends LitElement {
                 <div class="surface-title danger">Privacy and Data</div>
                 <div style="display:flex;gap:var(--space-sm);flex-wrap:wrap;">
                     <button class="danger-button" @click=${this.restoreAllSettings} ?disabled=${this.isRestoring}>
-                        ${this.isRestoring ? 'Restoring...' : 'Restore all settings'}
+                        ${this.isRestoring ? 'Restoring...' : 'Reset capture and appearance settings'}
                     </button>
                     <button class="danger-button" @click=${this.clearLocalData} ?disabled=${this.isClearing}>
                         ${this.isClearing ? 'Clearing...' : 'Delete all data'}

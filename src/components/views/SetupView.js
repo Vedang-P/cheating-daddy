@@ -256,17 +256,17 @@ export class SetupView extends LitElement {
                 <div class="header">
                     <div class="page-title">Check setup</div>
                     <div class="page-subtitle">
-                        Everything a session needs, checked before a call. System audio is recorded for a few seconds to test it and then thrown away.
-                        OpenCode gets one tiny test question; nothing else is sent.
+                        Check the selected provider and local speech model. Windows capture starts with a session. Only OpenCode sends a test question
+                        when selected.
                     </div>
                 </div>
 
                 <div class="checks">
-                    ${this._basics ? this._basics.map(row => this._renderRow(row)) : this._renderPending('Permissions, system audio and speech to text', 'Checking... the system audio test takes a few seconds.')}
+                    ${this._basics ? this._basics.map(row => this._renderRow(row)) : this._renderPending('Permissions, system audio and speech to text', 'Checking local settings…')}
                     ${
                         this._answers
                             ? this._answers.map(row => this._renderRow(row))
-                            : this._renderPending('The service that answers', 'Checking... OpenCode can take a few seconds to reply.')
+                            : this._renderPending('The service that answers', 'Checking your selected provider…')
                     }
                 </div>
 

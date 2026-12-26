@@ -68,10 +68,14 @@ test('click-through only works during a session, and Home always takes clicks ag
     const viewChanged = view => ipcHandlers.get('view-changed')({}, view);
 
     assert.equal(shortcuts.has(toggle), false, `${toggle} is left to the system on Home`);
+    assert.equal(shortcuts.has(keybinds.previousResponse), false);
+    assert.equal(shortcuts.has(keybinds.moveLeft), false);
     assert.ok(shortcuts.has(keybinds.nextStep), 'other shortcuts stay registered');
 
     viewChanged('assistant');
     assert.equal(shortcuts.has(toggle), true, 'registered when a session goes live');
+    assert.equal(shortcuts.has(keybinds.previousResponse), true);
+    assert.equal(shortcuts.has(keybinds.moveLeft), true);
     const handler = shortcuts.get(toggle);
     t.after(() => viewChanged('main'));
     assert.deepEqual(calls.slice(-2), [
@@ -118,9 +122,35 @@ test('Mac windows use a memory-only partition and display capture uses the windo
     if (process.platform === 'darwin') {
         assert.ok(partition && !partition.startsWith('persist:'));
     } else assert.equal(partition, undefined);
-    const capture = await new Promise(resolve => win.handleCapture({audioRequested:true}, resolve));
+    const capture = await new Promise(resolve => win.handleCapture({ audioRequested: true }, resolve));
     assert.equal(capture.video.id, 'test-display');
     assert.equal(capture.audio, 'loopback');
-    const silent = await new Promise(resolve => win.handleCapture({audioRequested:false}, resolve));
-    assert.equal(silent.audio,undefined);
+    const silent = await new Promise(resolve => win.handleCapture({ audioRequested: false }, resolve));
+    assert.equal(silent.audio, undefined);
+});
+
+test('Windows maximize, restore and visibility act on the active window', async () => {
+    let maximized = false,
+        minimized = true;
+    const win = {
+        webContents: {},
+        isDestroyed: () => false,
+        isMaximized: () => maximized,
+        maximize: () => (maximized = true),
+        unmaximize: () => (maximized = false),
+        isMinimized: () => minimized,
+        restore: () => (minimized = false),
+        show() {},
+    };
+    setupWindowIpcHandlers(() => win);
+    const toggle = ipcHandlers.get('window-toggle-maximize');
+    toggle({ sender: {} });
+    assert.equal(maximized, false);
+    toggle({ sender: win.webContents });
+    assert.equal(maximized, true);
+    toggle({ sender: win.webContents });
+    assert.equal(maximized, false);
+    await ipcHandlers.get('toggle-window-visibility')({});
+    assert.equal(minimized, false);
+    if (process.platform === 'win32') assert.equal(getDefaultKeybinds().emergencyErase, '');
 });
