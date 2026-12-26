@@ -45,12 +45,12 @@ function fakeHelper(script) {
     return file;
 }
 
-test('the test recording passes once audio arrives', async () => {
+test('the test recording passes once audio arrives', {skip: process.platform === 'win32' && 'Requires POSIX shell and /dev/zero'}, async () => {
     const helperPath = fakeHelper("printf 'Checking permissions...\\n'; head -c 20000 /dev/zero; sleep 5");
     assert.deepEqual(await probeSystemAudio({ helperPath, timeoutMs: 3000, packaged: true }), { ok: true });
 });
 
-test('the test recording explains a helper that gives up', async () => {
+test('the test recording explains a helper that gives up', {skip: process.platform === 'win32' && 'Requires POSIX shell and /dev/zero'}, async () => {
     const helperPath = fakeHelper(
         "printf 'Checking permissions...\\n'; echo 'Fatal error: (com.apple.ScreenCaptureKit.SCStreamErrorDomain error -3818.)' >&2; exit 1"
     );
@@ -60,7 +60,7 @@ test('the test recording explains a helper that gives up', async () => {
     assert.match(result.message, /Microphone/);
 });
 
-test('the test recording reports silence, and a missing helper', async () => {
+test('the test recording reports silence, and a missing helper', {skip: process.platform === 'win32' && 'Requires POSIX shell and /dev/zero'}, async () => {
     const silent = await probeSystemAudio({ helperPath: fakeHelper("printf 'Checking permissions...\\n'; sleep 5"), timeoutMs: 300, packaged: true });
     assert.equal(silent.status, 'silent');
 

@@ -1,6 +1,6 @@
 // The Check setup screen: what a session needs, checked in one go, with a way to fix each problem.
 // System audio is tested by recording it for a moment (the audio is thrown away), because macOS can
-// refuse it even when the permission switches look right. Nothing leaves this Mac except one tiny test
+// refuse it even when the permission switches look right. Nothing leaves this computer except one tiny test
 // question to the selected OpenCode model: the only way to know its key and free limit still work.
 // Claude is checked through its sign-in, not a question.
 const path = require('path');
@@ -97,7 +97,7 @@ function systemAudioCheck(result, audioMode, platform = process.platform) {
 function whisperCheck(modelName, downloaded) {
     const label = WHISPER_LABELS[modelName] || modelName;
     if (downloaded) {
-        return { id: 'whisper', title: 'Speech to text', status: 'ok', detail: `${label} is downloaded. Speech is turned into text on this Mac.` };
+        return { id: 'whisper', title: 'Speech to text', status: 'ok', detail: `${label} is downloaded. Speech is turned into text on this computer.` };
     }
     return { id: 'whisper', title: 'Speech to text', status: 'info', detail: `${label} downloads the first time you start a session.` };
 }
@@ -179,7 +179,7 @@ function localCheck() {
         id: 'answers',
         title: 'Answers: local AI',
         status: 'info',
-        detail: 'Answers come from a model on this Mac. It downloads the first time you start a session.',
+        detail: 'Answers come from a model on this computer. It downloads the first time you start a session.',
     };
 }
 

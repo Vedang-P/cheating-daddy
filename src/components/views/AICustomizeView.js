@@ -256,7 +256,7 @@ export class AICustomizeView extends LitElement {
                                 ? 'Review the extracted text and remove private details. The app saves this text locally and shares it with the selected model in every new session.'
                                 : this._resume
                                   ? 'New sessions use your saved experience, skills and projects across all profiles.'
-                                  : 'PDF, DOCX, RTF, TXT or Markdown up to 10 MB. Text is extracted on this Mac.'
+                                  : 'PDF, DOCX, RTF, TXT or Markdown up to 10 MB. Text is extracted on this computer.'
                         }
                     </div>
                 </div>

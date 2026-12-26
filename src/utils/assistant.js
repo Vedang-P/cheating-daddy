@@ -348,7 +348,7 @@ function setupAssistantIpcHandlers() {
                     detail:
                         'This also signs out the shared ' +
                         provider +
-                        ' command-line login on this Mac. You can then sign in with another account. Saved sessions stay on this Mac.',
+                        ' command-line login on this computer. You can then sign in with another account. Saved sessions stay on this computer.',
                     buttons: ['Cancel', 'Sign out'],
                     defaultId: 0,
                     cancelId: 0,

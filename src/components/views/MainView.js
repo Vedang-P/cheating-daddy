@@ -1422,7 +1422,7 @@ export class MainView extends LitElement {
                 <label class="form-label">Model</label>
                 ${this._renderOpencodeModelSelect()}
                 <div class="form-hint">
-                    Only models that can read screenshots are listed. Answers go through the OpenCode installed on this Mac.
+                    Only models that can read screenshots are listed. Answers go through the OpenCode installed on this computer.
                     <span class="link" @click=${() => this.onExternalLink('https://opencode.ai/docs/')}>OpenCode docs</span>
                 </div>
             </div>

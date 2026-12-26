@@ -291,7 +291,7 @@ class LimitsView extends LitElement {
                 <nav>
                     ${Object.entries(providers).map(([id, name]) => html`<button aria-pressed=${id === this.provider} @click=${() => this.load(id)}>${name}</button>`)}
                 </nav>
-                ${this.provider === 'opencode' ? this.openCode() : this.provider === 'local' ? html`<div class="surface">Local models run on your Mac without a provider quota. Call time depends on power and available system resources.</div>` : this.subscriptions()}
+                ${this.provider === 'opencode' ? this.openCode() : this.provider === 'local' ? html`<div class="surface">Local models run on your computer without a provider quota. Call time depends on power and available system resources.</div>` : this.subscriptions()}
             </div>
         </section>`;
     }

@@ -30,13 +30,17 @@ function inputParts(content) {
     );
 }
 function findBinary() {
-    const bin = [
+    const bin = (process.platform === 'win32' ? [
+        path.join(homedir(), 'AppData/Local/Programs/OpenAI/Codex/bin/codex.exe'),
+        path.join(homedir(), '.local/bin/codex.exe'),
+        ...(process.env.PATH || '').split(';').filter(path.isAbsolute).map(dir => path.join(dir,'codex.exe')),
+    ] : [
         '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
         '/Applications/Codex.app/Contents/Resources/codex',
         path.join(homedir(), '.npm-global/bin/codex'),
         '/opt/homebrew/bin/codex',
         '/usr/local/bin/codex',
-    ].find(p => existsSync(p));
+    ]).find(p => existsSync(p));
     if (!bin) throw Error('Install Codex CLI and run codex login with your ChatGPT workspace.');
     return bin;
 }
@@ -49,6 +53,11 @@ class CodexChat {
         this.id = 0;
         this.cwd = mkdtempSync(path.join(tmpdir(), 'answer-codex-'));
         const env = { HOME: homedir(), PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', TMPDIR: tmpdir() };
+        if (process.platform === 'win32') {
+            for (const key of ['USERPROFILE','LOCALAPPDATA','APPDATA','PATH','TEMP','TMP','SystemRoot','COMSPEC','PATHEXT','PROGRAMDATA','USERNAME','HOMEDRIVE','HOMEPATH']) {
+                if (process.env[key]) env[key] = process.env[key];
+            }
+        }
         const config = [
             'web_search="disabled"',
             'features.apps=false',
@@ -62,7 +71,7 @@ class CodexChat {
             'project_doc_max_bytes=0',
         ];
         const child = (this.child = spawn(bin, ['app-server', ...config.flatMap(x => ['-c', x])], {
-            cwd: this.cwd,
+            cwd: this.cwd, windowsHide: true,
             env,
             stdio: ['pipe', 'pipe', 'ignore'],
         }));

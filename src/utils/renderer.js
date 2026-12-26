@@ -179,10 +179,10 @@ function reportCaptureProblem(source, message) {
 
 // macOS: system audio comes from SystemAudioDump, the screen from getDisplayMedia and the microphone from getUserMedia.
 // They need different permissions and fail separately, so one failing is shown and the others still start.
-async function startMacCapture(audioMode, generation) {
+async function startDesktopCapture(audioMode, generation) {
     const wasStopped = () => generation !== captureGeneration;
 
-    if (audioMode !== 'mic_only') {
+    if (isMacOS && audioMode !== 'mic_only') {
         const audioResult = await ipcRenderer.invoke('start-macos-audio');
         if (wasStopped()) return;
         if (!audioResult.success) {
@@ -197,7 +197,7 @@ async function startMacCapture(audioMode, generation) {
                 width: { ideal: 1920 },
                 height: { ideal: 1080 },
             },
-            audio: false, // Don't use browser audio on macOS
+            audio: !isMacOS && audioMode !== 'mic_only' && {echoCancellation:false, noiseSuppression:false,autoGainControl:false},
         });
         if (wasStopped()) {
             stream.getTracks().forEach(track => track.stop());
@@ -209,12 +209,20 @@ async function startMacCapture(audioMode, generation) {
                 reportCaptureProblem('screen', 'Screen capture stopped. End the session and start it again to use screenshots.');
             }
         });
-        console.log('macOS screen capture started');
+        if (!isMacOS && audioMode !== 'mic_only') {
+            const track = stream.getAudioTracks()[0];
+            const lost = () => { if (mediaStream === stream) reportCaptureProblem('audio','System audio unavailable. Check your Windows output device and restart the session.'); };
+            if (!track) lost();
+            else {
+                track.addEventListener('ended',lost);
+                setupWindowsLoopbackProcessing();
+            }
+        }
     } catch (error) {
         if (wasStopped()) return;
         reportCaptureProblem(
             'screen',
-            `Screen capture failed, so screenshots will not work (${error.message}). Allow it in System Settings > Privacy & Security > Screen & System Audio Recording (with npm start it may be listed as your terminal app), then quit and reopen.`
+            !isMacOS ? `Windows screen capture failed (${error.message}). Check your display and restart the session.` : `Screen capture failed, so screenshots will not work (${error.message}). Allow it in System Settings > Privacy & Security > Screen & System Audio Recording (with npm start it may be listed as your terminal app), then quit and reopen.`
         );
     }
 
@@ -235,12 +243,12 @@ async function startMacCapture(audioMode, generation) {
                 return;
             }
             setupLinuxMicProcessing(stream);
-            console.log('macOS microphone capture started');
+            console.log('Microphone capture started');
         } catch (error) {
             if (wasStopped()) return;
             reportCaptureProblem(
                 'mic',
-                `Microphone capture failed (${error.message}). Allow it in System Settings > Privacy & Security > Microphone (with npm start it may be listed as your terminal app).`
+                !isMacOS ? `Allow desktop apps to use the microphone in Windows privacy settings (${error.message}).` : `Microphone capture failed (${error.message}). Allow it in System Settings > Privacy & Security > Microphone (with npm start it may be listed as your terminal app).`
             );
         }
     }
@@ -252,8 +260,8 @@ async function startCapture(imageQuality = 'medium', audioMode = 'speaker_only')
     const generation = ++captureGeneration;
 
     try {
-        if (isMacOS) {
-            await startMacCapture(audioMode, generation);
+        if (!isLinux) {
+            await startDesktopCapture(audioMode, generation);
         } else if (isLinux) {
             // Linux - use display media for screen capture and try to get system audio
             try {
@@ -317,47 +325,6 @@ async function startCapture(imageQuality = 'medium', audioMode = 'speaker_only')
             }
 
             console.log('Linux capture started - system audio:', mediaStream.getAudioTracks().length > 0, 'microphone mode:', audioMode);
-        } else {
-            // Windows - use display media with loopback for system audio
-            mediaStream = await navigator.mediaDevices.getDisplayMedia({
-                video: {
-                    frameRate: 1,
-                    width: { ideal: 1920 },
-                    height: { ideal: 1080 },
-                },
-                audio: {
-                    sampleRate: SAMPLE_RATE,
-                    channelCount: 1,
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true,
-                },
-            });
-
-            console.log('Windows capture started with loopback audio');
-
-            // Setup audio processing for Windows loopback audio only
-            setupWindowsLoopbackProcessing();
-
-            if (audioMode === 'mic_only' || audioMode === 'both') {
-                let micStream = null;
-                try {
-                    micStream = await navigator.mediaDevices.getUserMedia({
-                        audio: {
-                            sampleRate: SAMPLE_RATE,
-                            channelCount: 1,
-                            echoCancellation: true,
-                            noiseSuppression: true,
-                            autoGainControl: true,
-                        },
-                        video: false,
-                    });
-                    console.log('Windows microphone capture started');
-                    setupLinuxMicProcessing(micStream);
-                } catch (micError) {
-                    console.warn('Failed to get microphone access on Windows:', micError);
-                }
-            }
         }
 
         // On macOS the screen can be missing here: the failure has already been shown

@@ -118,7 +118,9 @@ test('Mac windows use a memory-only partition and display capture uses the windo
     if (process.platform === 'darwin') {
         assert.ok(partition && !partition.startsWith('persist:'));
     } else assert.equal(partition, undefined);
-    const capture = await new Promise(resolve => win.handleCapture({}, resolve));
+    const capture = await new Promise(resolve => win.handleCapture({audioRequested:true}, resolve));
     assert.equal(capture.video.id, 'test-display');
     assert.equal(capture.audio, 'loopback');
+    const silent = await new Promise(resolve => win.handleCapture({audioRequested:false}, resolve));
+    assert.equal(silent.audio,undefined);
 });

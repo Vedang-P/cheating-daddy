@@ -3,9 +3,10 @@ const { flipFuses, FuseV1Options, FuseVersion } = require('@electron/fuses');
 
 module.exports = {
     packagerConfig: {
+        ignore: [/^\/node_modules\/canvas($|\/)/, /^\/src\/assets\/SystemAudioDump$/],
         // The Claude Code program that ships with the Agent SDK must be startable, so it stays outside app.asar
         asar: { unpack: '{**/@anthropic-ai/claude-agent-sdk-*/**,native/mac-bar.node}' },
-        extraResource: ['./src/assets/SystemAudioDump'],
+        extraResource: process.platform === 'darwin' ? ['./src/assets/SystemAudioDump'] : [],
         name: 'Cheating Daddy',
         icon: 'src/assets/logo',
         // Shown by macOS when the app first asks for the microphone (only used when microphone input is on)

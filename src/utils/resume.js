@@ -43,6 +43,49 @@ async function extractResume(file) {
     let text;
     if (ext === 'txt' || ext === 'md') {
         text = new TextDecoder('utf-8', { fatal: true }).decode(await fs.readFile(file));
+    } else if (process.platform === 'win32' && ext === 'pdf') {
+        const pdf = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        const job = pdf.getDocument({data:new Uint8Array(await fs.readFile(file)),isEvalSupported:false,disableFontFace:true});
+        try {
+            const doc = await job.promise;
+            const pages = [];
+            for (let i=1;i<=doc.numPages;i++) {
+                const page = await doc.getPage(i);
+                const content = await page.getTextContent();
+                pages.push(content.items.map(item => item.str + (item.hasEOL ? '\n' : ' ')).join(''));
+                page.cleanup();
+            }
+            text = pages.join('\n');
+        } finally { await job.destroy(); }
+    } else if (process.platform === 'win32') {
+        const script = `
+            $ErrorActionPreference='Stop'
+            [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+            if ($env:RESUME_KIND -eq 'rtf') {
+                Add-Type -AssemblyName System.Windows.Forms
+                $box = New-Object System.Windows.Forms.RichTextBox
+                $box.LoadFile($env:RESUME_FILE)
+                $box.Text
+                $box.Dispose()
+            } else {
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                $zip=[IO.Compression.ZipFile]::OpenRead($env:RESUME_FILE)
+                $entry=$zip.GetEntry('word/document.xml')
+                if (!$entry -or $entry.Length -gt 20MB) {throw 'Invalid Word file'}
+                $xml=New-Object Xml.XmlDocument
+                $xml.XmlResolver=$null
+                $reader=[Xml.XmlReader]::Create($entry.Open())
+                $xml.Load($reader)
+                foreach($paragraph in $xml.SelectNodes("//*[local-name()='p']")) {
+                    ($paragraph.SelectNodes(".//*[local-name()='t']") | ForEach-Object { $_.InnerText }) -join ''
+                }
+                $reader.Dispose()
+                $zip.Dispose()
+            }`;
+        const exe = path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
+        ({stdout:text}=await execFile(exe,['-NoProfile','-NonInteractive','-STA','-Command',script],{
+            ...options,windowsHide:true,env:{...process.env,RESUME_FILE:file,RESUME_KIND:ext}
+        }));
     } else if (ext === 'pdf') {
         const binary = ['/opt/homebrew/bin/pdftotext', '/usr/local/bin/pdftotext', '/usr/bin/pdftotext'].find(candidate =>
             require('node:fs').existsSync(candidate)

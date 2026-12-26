@@ -53,20 +53,27 @@ function isExecutableFile(filePath) {
 
 // Apps opened from the Dock get a minimal PATH, so the usual install locations are checked as well
 function findOpencodeBinary({ env = process.env, home = os.homedir(), platform = process.platform, isExecutable = isExecutableFile } = {}) {
+    const paths = platform === 'win32' ? path.win32 : path.posix;
     const name = platform === 'win32' ? 'opencode.exe' : 'opencode';
     const candidates = [];
     if (env.OPENCODE_BIN) candidates.push(env.OPENCODE_BIN);
-    for (const directory of (env.PATH || '').split(path.delimiter)) {
-        if (directory) candidates.push(path.join(directory, name));
+    for (const directory of (env.PATH || '').split(paths.delimiter)) {
+        if (directory) candidates.push(paths.join(directory, name));
     }
     candidates.push(
-        path.join('/opt/homebrew/bin', name),
-        path.join('/usr/local/bin', name),
-        path.join(home, '.opencode', 'bin', name),
-        path.join(home, '.local', 'bin', name),
-        path.join(home, '.bun', 'bin', name),
-        path.join(home, '.npm-global', 'bin', name)
+        paths.join('/opt/homebrew/bin', name),
+        paths.join('/usr/local/bin', name),
+        paths.join(home, '.opencode', 'bin', name),
+        paths.join(home, '.local', 'bin', name),
+        paths.join(home, '.bun', 'bin', name),
+        paths.join(home, '.npm-global', 'bin', name)
     );
+    if (platform === 'win32') {
+        for (const dir of [paths.join(home,'AppData/Local/hermes/node'),paths.join(home,'AppData/Roaming/npm'),...(env.PATH || '').split(';').filter(paths.isAbsolute)]) {
+            candidates.push(paths.join(dir,'node_modules/@opencode/cli/node_modules/@opencode/cli-windows-x64/bin',name),
+                paths.join(dir,'node_modules/opencode-ai/node_modules/opencode-windows-x64/bin',name));
+        }
+    }
     return candidates.find(candidate => isExecutable(candidate)) || null;
 }
 

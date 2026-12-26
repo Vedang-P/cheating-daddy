@@ -289,3 +289,8 @@ test('findOpencodeBinary looks past a minimal PATH', () => {
         '/custom/opencode'
     );
 });
+
+test('Windows locates the native OpenCode CLI under npm', () => {
+    const file = 'C:/tools/node_modules/@opencode/cli/node_modules/@opencode/cli-windows-x64/bin/opencode.exe'.replaceAll('/', String.fromCharCode(92));
+    assert.equal(findOpencodeBinary({platform:'win32',home:'C:/user',env:{PATH:'C:/tools'},isExecutable:f=>f===file}),file);
+});

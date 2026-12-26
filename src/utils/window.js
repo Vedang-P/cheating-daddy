@@ -41,7 +41,7 @@ function setClickThrough(mainWindow, enabled, hasBar = true) {
         const { x, y } = screen.getCursorScreenPoint();
         const bounds = mainWindow.getContentBounds();
         // 50px live bar plus the app shell's 1px margin and 2px border.
-        const overBar = x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + 53;
+        const overBar = x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + Math.round(53 * (mainWindow.webContents.getZoomFactor?.() || 1));
         if (ignored === !overBar) return;
         ignored = !overBar;
         mainWindow.setIgnoreMouseEvents(ignored);
@@ -112,7 +112,7 @@ function createWindow(sendToRenderer, endSession) {
             // The callback must run even when capture is refused, otherwise getDisplayMedia never settles.
             // Passing null rejects the request.
             desktopCapturer.getSources({ types: ['screen'] }).then(
-                sources => callback(sources.length ? { video: sources[0], audio: 'loopback' } : null),
+                sources => callback(sources.length ? { video: sources[0], ...(request.audioRequested ? {audio: 'loopback'} : {}) } : null),
                 error => {
                     console.error('Could not list screens for capture:', error);
                     callback(null);
