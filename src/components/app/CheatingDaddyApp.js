@@ -772,6 +772,7 @@ export class CheatingDaddyApp extends LitElement {
         // The reason for a failure arrives as 'session-start-error' and is shown on the main view
         const initializers = {
             local: () => cheatingDaddy.initializeLocal(this.selectedProfile, prefs),
+            codex: () => cheatingDaddy.initializeCodex(this.selectedProfile, prefs),
             claude: () => cheatingDaddy.initializeClaude(this.selectedProfile, prefs),
             opencode: () => cheatingDaddy.initializeOpencode(this.selectedProfile, prefs),
         };

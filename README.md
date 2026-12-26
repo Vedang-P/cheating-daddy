@@ -78,3 +78,9 @@ Electron code is shared between platforms, so keep one repository and one main b
 ## Credits and license
 
 Based on [sohzm/cheating-daddy](https://github.com/sohzm/cheating-daddy). Licensed under GPL-3.0; see [LICENSE](LICENSE).
+
+### Codex on Mac
+
+Choose **Use Codex** on Home. The app starts a local Codex app server over standard input and output and uses the active ChatGPT workspace. It rejects API-key accounts. To change workspaces, switch the account in Codex and click **Refresh** before starting a new session. If signed out, run `codex login` in Terminal.
+
+GPT-6.1 Terra with Medium effort is the initial Codex choice. The menus use the workspace's live list of image-capable models and supported effort levels. Sessions use ephemeral threads. The app's existing local History still applies. Questions, configured prompt and résumé context, transcripts and submitted screenshots go to the active workspace and count toward its usage limits.

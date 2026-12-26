@@ -202,6 +202,18 @@ async function checkBasics({
 
 // The service that answers, as chosen on Home. OpenCode gets one tiny test question.
 async function checkAnswers({ prefs = getPreferences() } = {}) {
+    if (prefs.providerMode === 'codex') {
+        const codex = require('./codex');
+        const result = await codex.inspect();
+        const base = { id: 'answers', title: 'Answers: Codex' };
+        try {
+            if (result.error) throw Error(result.error);
+            const model = codex.validate(result.models, prefs.codexModel, prefs.codexEffort);
+            return [{ ...base, status: 'ok', detail: result.workspace + ' · ' + model.label + ' · ' + prefs.codexEffort }];
+        } catch (e) {
+            return [{ ...base, status: 'error', detail: e.message, action: HOME_ACTION }];
+        }
+    }
     if (prefs.providerMode === 'claude') {
         const status = await claudeCode.getAuthStatus();
         const models = status.loggedIn ? await claudeCode.listModels() : [];

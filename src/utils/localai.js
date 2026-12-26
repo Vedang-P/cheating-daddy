@@ -30,10 +30,10 @@ let localConversationHistory = [];
 let currentSystemPrompt = null;
 let isLocalActive = false;
 // 'llama' answers with a model on this computer, 'opencode' through OpenCode, 'claude' through Claude Code
-// with the user's Claude subscription. Whisper transcribes speech on this computer for all three.
+// with the user's Claude subscription. Whisper transcribes speech on this computer for all providers.
 let llmBackend = 'llama';
 let opencode = null; // { server, model, variant, sessionId, inputTokens }
-let claude = null; // a ClaudeChat from claude.js; Claude Code keeps the conversation
+let subscriptionChat = null;
 let answerAbort = null; // cancels answers in progress when the session ends
 let answerQueue = Promise.resolve();
 let answerTracker = { inFlight: 0 }; // answers queued or streaming in this session
@@ -272,7 +272,7 @@ function escapeHtml(text) {
 }
 
 function backendLabel(backend = llmBackend) {
-    return { opencode: 'OpenCode', claude: 'Claude' }[backend] || 'Local AI';
+    return { opencode: 'OpenCode', claude: 'Claude', codex: 'Codex' }[backend] || 'Local AI';
 }
 
 async function readStreamingResponse(response, onText) {
@@ -374,10 +374,10 @@ async function askOpencode(input, emitter) {
     return result.text;
 }
 
-// Claude Code keeps the conversation, so only the new question goes to it.
+// The subscription provider keeps the conversation, so only the new question goes to it.
 // content: Anthropic content blocks; summary: the question as text, kept in case Claude Code restarts.
-function askClaude(content, summary, emitter) {
-    return claude.ask(content, summary, {
+function askSubscription(content, summary, emitter) {
+    return subscriptionChat.ask(content, summary, {
         onText: emitter.push,
         onThinking: () => sendToRenderer('update-status', 'Thinking...'),
         onStatus: status => sendToRenderer('update-status', status),
@@ -435,8 +435,8 @@ async function answerText({ prompt, display = '' }) {
         let answer;
         if (llmBackend === 'opencode') {
             answer = await askOpencode({ text: question }, emitter);
-        } else if (llmBackend === 'claude') {
-            answer = await askClaude([{ type: 'text', text: question }], question, emitter);
+        } else if (llmBackend === 'claude' || llmBackend === 'codex') {
+            answer = await askSubscription([{ type: 'text', text: question }], question, emitter);
         } else {
             userEntry = { role: 'user', content: question };
             localConversationHistory.push(userEntry);
@@ -673,11 +673,12 @@ async function startOpencode(model, preferredVariant, signal) {
     }
 }
 
-// Starts Claude Code and checks the sign-in before anything is downloaded
-async function startClaude(model, effort, signal) {
-    sendToRenderer('update-status', 'Starting Claude...');
-    sendDownloadProgress('Starting Claude');
-    const chat = await claudeCode.createChat({ model, effort, systemPrompt: currentSystemPrompt });
+// Starts the subscription provider and checks the sign-in before anything is downloaded
+async function startSubscription(backend, model, effort, signal) {
+    sendToRenderer('update-status', 'Starting ' + backendLabel(backend) + '...');
+    sendDownloadProgress('Starting ' + backendLabel(backend));
+    const provider = backend === 'codex' ? require('./codex') : claudeCode;
+    const chat = await provider.createChat({ model, effort, systemPrompt: currentSystemPrompt });
     if (signal.aborted) {
         chat.close();
         signal.throwIfAborted();
@@ -695,7 +696,7 @@ async function listOpencodeModels() {
 }
 
 async function initializeLocalSession(model, whisperModel, profile, customPrompt, options = {}) {
-    const backend = ['opencode', 'claude'].includes(options.backend) ? options.backend : 'llama';
+    const backend = ['opencode', 'claude', 'codex'].includes(options.backend) ? options.backend : 'llama';
     const usesLlama = backend === 'llama';
     const label = backendLabel(backend);
     console.log('[LocalAI] Initializing session:', { model, whisperModel, profile, backend });
@@ -703,7 +704,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
 
     let controller = null;
     let opencodeState = null;
-    let claudeState = null;
+    let subscriptionState = null;
     try {
         closeLocalSession();
         llmBackend = backend;
@@ -721,8 +722,8 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
             sendToRenderer('update-status', 'Starting OpenCode...');
             sendDownloadProgress('Starting OpenCode');
             opencodeState = await startOpencode(model, options.variant, controller.signal);
-        } else if (backend === 'claude') {
-            claudeState = await startClaude(model, options.effort, controller.signal);
+        } else if (backend === 'claude' || backend === 'codex') {
+            subscriptionState = await startSubscription(backend, model, options.effort, controller.signal);
         }
 
         const nativeFiles = await prepareNativeFiles(model, whisperModel, controller.signal, usesLlama);
@@ -742,7 +743,8 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
 
         opencode = opencodeState;
         opencodeState = null;
-        claude = claudeState;
+        subscriptionChat = subscriptionState;
+        subscriptionState = null;
         answerAbort = new AbortController();
         answerQueue = Promise.resolve();
         audioSources.clear();
@@ -770,6 +772,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         } else {
             console.error('[LocalAI] Initialization error:', error);
         }
+        subscriptionState?.close();
         releaseOpencode(opencodeState);
         closeLocalSession();
         if (wasCancelled) {
@@ -809,8 +812,8 @@ function closeLocalSession() {
     answerTracker = { inFlight: 0 };
     releaseOpencode(opencode);
     opencode = null;
-    claude?.close();
-    claude = null;
+    subscriptionChat?.close();
+    subscriptionChat = null;
     llmBackend = 'llama';
     stopNativeServer(llamaProcess);
     stopNativeServer(whisperProcess);
@@ -852,7 +855,7 @@ function isLocalSessionActive() {
 function hasActiveLlm() {
     if (!isLocalActive) return false;
     if (llmBackend === 'opencode') return Boolean(opencode);
-    if (llmBackend === 'claude') return Boolean(claude);
+    if (llmBackend === 'claude' || llmBackend === 'codex') return Boolean(subscriptionChat);
     return Boolean(llamaProcess);
 }
 
@@ -883,7 +886,7 @@ async function sendLocalImage(base64Data, prompt, automatic = false) {
 async function answerImage(base64Data, prompt, automatic) {
     const tracker = answerTracker;
     const label = backendLabel();
-    const model = { opencode: opencode?.model, claude: claude?.model }[llmBackend] || llamaModel;
+    const model = { opencode: opencode?.model, claude: subscriptionChat?.model, codex: subscriptionChat?.model }[llmBackend] || llamaModel;
     // Buffer automatic replies until we know they are new. Manual requests still stream.
     const emitter = createResponseEmitter(automatic ? 'Auto screenshot' : 'Screenshot');
     const stream = automatic ? { push() {} } : emitter;
@@ -894,8 +897,8 @@ async function answerImage(base64Data, prompt, automatic) {
         let answer;
         if (llmBackend === 'opencode') {
             answer = await askOpencode({ text: prompt, image: { base64: base64Data, mime: 'image/jpeg', filename: 'screenshot.jpg' } }, stream);
-        } else if (llmBackend === 'claude') {
-            answer = await askClaude(
+        } else if (llmBackend === 'claude' || llmBackend === 'codex') {
+            answer = await askSubscription(
                 [
                     { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64Data } },
                     { type: 'text', text: prompt },

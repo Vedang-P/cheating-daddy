@@ -17,7 +17,7 @@ function getLocalAi() {
     return _localai;
 }
 
-// 'opencode', 'claude' or 'local' while a session is starting or running, otherwise null
+// 'opencode', 'claude', 'codex' or 'local' while a session is starting or running, otherwise null
 let currentProviderMode = null;
 
 // Conversation tracking variables
@@ -365,6 +365,21 @@ function setupAssistantIpcHandlers() {
         if (!success) {
             currentProviderMode = null;
         }
+        return success;
+    });
+
+    ipcMain.handle('codex:inspect', () => require('./codex').inspect());
+    ipcMain.handle('initialize-codex', async (event, profile, customPrompt) => {
+        const prefs = getPreferences();
+        currentProviderMode = 'codex';
+        const success = await getLocalAi().initializeLocalSession(
+            prefs.codexModel,
+            prefs.whisperModel,
+            cleanProfile(profile),
+            cleanText(customPrompt),
+            { backend: 'codex', effort: prefs.codexEffort, audioMode: prefs.audioMode }
+        );
+        if (!success) currentProviderMode = null;
         return success;
     });
 

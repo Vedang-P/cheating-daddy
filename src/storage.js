@@ -11,8 +11,8 @@ const DEFAULT_CONFIG = {
     layout: 'normal',
 };
 
-// Answers come from OpenCode ('opencode'), the Claude API ('claude') or a model on this computer ('local')
-const PROVIDER_MODES = ['opencode', 'claude', 'local'];
+// Answers come from OpenCode ('opencode'), Claude Code, Codex or a model on this computer ('local')
+const PROVIDER_MODES = ['opencode', 'claude', 'codex', 'local'];
 
 const DEFAULT_PREFERENCES = {
     customPrompt: '',
@@ -29,6 +29,8 @@ const DEFAULT_PREFERENCES = {
     whisperModel: 'tiny.en',
     opencodeModel: 'opencode/deepseek-v4.1-flash-free',
     opencodeVariant: '', // reasoning level; empty picks the model's fastest
+    codexModel: 'gpt-6.1-terra',
+    codexEffort: 'medium',
     claudeModel: 'claude-sonnet-5-5',
     claudeEffort: 'medium',
 };

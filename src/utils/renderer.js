@@ -960,6 +960,12 @@ const cheatingDaddy = {
     initializeLocal,
     initializeOpencode,
     initializeClaude,
+    inspectCodex: () => ipcRenderer.invoke('codex:inspect'),
+    async initializeCodex(profile, prefs) {
+        const success = await ipcRenderer.invoke('initialize-codex', profile, prefs.customPrompt || '');
+        cheatingDaddy.setStatus(success ? 'Codex Live' : 'error');
+        return success;
+    },
     listOpencodeModels,
     claude,
     setup,

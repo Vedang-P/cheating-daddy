@@ -486,6 +486,7 @@ export class MainView extends LitElement {
         /* ── Mode switch links ── */
 
         .mode-links {
+            flex-wrap: wrap;
             display: flex;
             justify-content: center;
             gap: var(--space-lg);
@@ -802,6 +803,9 @@ export class MainView extends LitElement {
         _claudeModels: { state: true },
         _claudeModel: { state: true },
         _claudeEffort: { state: true },
+        _codexInfo: { state: true },
+        _codexModel: { state: true },
+        _codexEffort: { state: true },
         _claudeAuth: { state: true },
         _claudeSigningIn: { state: true },
         _claudeLoginUrl: { state: true },
@@ -860,10 +864,12 @@ export class MainView extends LitElement {
             const prefs = await cheatingDaddy.storage.getPreferences();
 
             // The main process maps modes this version no longer has (Gemini, cloud) to OpenCode
-            this._mode = ['opencode', 'claude', 'local'].includes(prefs.providerMode) ? prefs.providerMode : 'opencode';
+            this._mode = ['opencode', 'claude', 'codex', 'local'].includes(prefs.providerMode) ? prefs.providerMode : 'opencode';
 
             this._ocModel = prefs.opencodeModel || 'opencode/deepseek-v4.1-flash-free';
             this._ocVariant = prefs.opencodeVariant || '';
+            this._codexModel = prefs.codexModel || 'gpt-6.1-terra';
+            this._codexEffort = prefs.codexEffort || 'medium';
             this._claudeModel = prefs.claudeModel || 'claude-sonnet-5-5';
             this._claudeEffort = prefs.claudeEffort || 'medium';
 
@@ -885,6 +891,8 @@ export class MainView extends LitElement {
             this._loadOpencodeModels();
         } else if (this._mode === 'claude') {
             this._loadClaude();
+        } else if (this._mode === 'codex') {
+            this._loadCodex();
         }
     }
 
@@ -1311,6 +1319,7 @@ export class MainView extends LitElement {
         const modes = [
             ['opencode', 'Use OpenCode'],
             ['claude', 'Use Claude'],
+            ['codex', 'Use Codex'],
             ['local', 'Use local AI'],
         ];
         return html`
@@ -1419,6 +1428,69 @@ export class MainView extends LitElement {
     }
 
     // ── Claude mode ──
+
+    async _loadCodex() {
+        this._codexInfo = null;
+        try {
+            this._codexInfo = await cheatingDaddy.inspectCodex();
+        } catch (e) {
+            this._codexInfo = { error: e.message, models: [] };
+        }
+    }
+
+    async _saveCodexModel(value) {
+        const model = this._codexInfo.models.find(m => m.value === value);
+        if (!model) return;
+        this._codexModel = value;
+        if (!model.efforts.includes(this._codexEffort)) {
+            this._codexEffort = model.efforts.includes('medium') ? 'medium' : model.efforts[0];
+            await cheatingDaddy.storage.updatePreference('codexEffort', this._codexEffort);
+        }
+        await cheatingDaddy.storage.updatePreference('codexModel', value);
+    }
+
+    _renderCodexMode() {
+        const info = this._codexInfo;
+        const selected = info?.models.find(m => m.value === this._codexModel);
+        const valid = selected?.efforts.includes(this._codexEffort);
+        return html` <div class="form-group">
+                <label class="form-label">Codex workspace</label>
+                <div class="provider-status">
+                    ${info ? info.error || info.workspace : 'Checking Codex sign-in…'}
+                    ${info ? html`<button @click=${() => this._loadCodex()}>Refresh</button>` : ''}
+                </div>
+            </div>
+            ${
+                info && !info.error
+                    ? html` <div class="form-group">
+                              <label class="form-label">Model</label>
+                              <select aria-label="Codex model" @change=${e => this._saveCodexModel(e.target.value)}>
+                                  ${!selected ? html`<option disabled selected>Choose an available model</option>` : ''}
+                                  ${info.models.map(m => html`<option value=${m.value} ?selected=${m === selected}>${m.label}</option>`)}
+                              </select>
+                          </div>
+                          <div class="form-group">
+                              <label class="form-label">Effort</label>
+                              <select
+                                  aria-label="Codex effort"
+                                  ?disabled=${!selected}
+                                  @change=${e => {
+                                      this._codexEffort = e.target.value;
+                                      cheatingDaddy.storage.updatePreference('codexEffort', this._codexEffort);
+                                  }}
+                              >
+                                  ${!valid ? html`<option disabled selected>Choose effort</option>` : ''}
+                                  ${selected?.efforts.map(v => html`<option value=${v} ?selected=${v === this._codexEffort}>${v === 'xhigh' ? 'Extra high' : v[0].toUpperCase() + v.slice(1)}</option>`)}
+                              </select>
+                          </div>`
+                    : ''
+            }
+            ${this._renderTranscriptionSection()}
+            <div class="config-note">
+                Questions, transcripts and screenshots you send use your active Codex workspace and count toward its usage limits.
+            </div>
+            ${valid ? this._renderStartButton() : ''} ${this._renderDivider()} ${this._renderModeLinks()}`;
+    }
 
     _renderClaudeAccount() {
         const auth = this._claudeAuth || { state: 'idle' };
@@ -1600,7 +1672,10 @@ export class MainView extends LitElement {
                           `
                         : html`
                               <div class="page-title">
-                                  Cheating Daddy <span class="mode-suffix">${this._mode === 'claude' ? 'Claude' : 'OpenCode'}</span>
+                                  Cheating Daddy
+                                  <span class="mode-suffix"
+                                      >${this._mode === 'claude' ? 'Claude' : this._mode === 'codex' ? 'Codex' : 'OpenCode'}</span
+                                  >
                               </div>
                           `
                 }
@@ -1608,6 +1683,7 @@ export class MainView extends LitElement {
                     ${
                         {
                             opencode: 'Answers from OpenCode models, including free ones',
+                            codex: 'Answers from your signed-in ChatGPT workspace',
                             claude: 'Answers from Claude with your Claude subscription',
                             local: 'Run models locally on your machine',
                         }[this._mode]
@@ -1615,7 +1691,7 @@ export class MainView extends LitElement {
                 </div>
 
                 ${this._mode === 'opencode' ? this._renderOpencodeMode() : ''} ${this._mode === 'claude' ? this._renderClaudeMode() : ''}
-                ${this._mode === 'local' ? this._renderLocalMode() : ''}
+                ${this._mode === 'codex' ? this._renderCodexMode() : ''} ${this._mode === 'local' ? this._renderLocalMode() : ''}
             </div>
             ${this._mode === 'local' && this._showLocalHelp ? this._renderLocalHelp(closeIcon) : ''}
         `;
