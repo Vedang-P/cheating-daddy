@@ -115,10 +115,16 @@ class CodexChat {
             else p.resolve(result);
             return;
         }
+        if (method === 'account/login/completed') {
+            this.loginComplete?.(params);
+            return;
+        }
         const turn = this.active;
         if (!turn || params?.threadId !== this.threadId) return;
         if (method === 'turn/started') turn.id = params.turn.id;
         if (turn.id && (params.turnId || params.turn?.id) && (params.turnId || params.turn.id) !== turn.id) return;
+        if (method === 'thread/tokenUsage/updated' && params.turnId === turn.id && Number.isSafeInteger(params.tokenUsage?.last?.totalTokens))
+            this.lastTokens = params.tokenUsage.last.totalTokens;
         if (method === 'item/agentMessage/delta') {
             if (turn.item !== params.itemId) {
                 turn.item = params.itemId;
@@ -135,9 +141,12 @@ class CodexChat {
             else turn.reject(Error(params.turn.error?.message || 'Codex returned no answer.'));
         }
     }
-    async load() {
+    async initialize() {
         await this.request('initialize', { capabilities: { experimentalApi: true }, clientInfo: { name: 'cheating_daddy', version: '0.9.0' } });
         this.send({ method: 'initialized' });
+    }
+    async load() {
+        await this.initialize();
         const { account } = await this.request('account/read', { refreshToken: false });
         if (account?.type !== 'chatgpt') throw Error('Sign in to your workspace with codex login in Terminal, then refresh. API keys are disabled.');
         const models = [];
@@ -147,7 +156,7 @@ class CodexChat {
             models.push(...choices(page.data));
             cursor = page.nextCursor;
         } while (cursor);
-        return { workspace: account.workspaceName || account.planType || 'ChatGPT', models };
+        return { email: account.email || '', workspace: account.workspaceName || account.planType || 'ChatGPT', models };
     }
     async start({ model = DEFAULT_MODEL, effort = DEFAULT_EFFORT, systemPrompt }) {
         const { models } = await this.load();
@@ -194,6 +203,7 @@ class CodexChat {
     close(err = Object.assign(Error('Codex session ended.'), { name: 'AbortError' })) {
         if (this.closed) return;
         this.closed = true;
+        this.loginComplete?.({ success: false });
         for (const p of [...this.pending.values(), this.active]) {
             if (p) {
                 clearTimeout(p.timer);
@@ -206,11 +216,19 @@ class CodexChat {
         if (this.child.exitCode === null) this.child.kill();
     }
 }
-async function inspect(withLimits = false) {
+async function inspect(withLimits = false, warm) {
     let chat;
     try {
         chat = new CodexChat();
         const details = await chat.load();
+        // Reuse the signed-in process to warm Limits without holding up Home.
+        if (warm && !withLimits) {
+            const client = chat;
+            warm(async () => ({ ...details, windows: await readWindows(client).catch(() => []), checkedAt: Date.now() }))
+                .finally(() => client.close())
+                .catch(() => {});
+            chat = null;
+        }
         if (withLimits) details.windows = await readWindows(chat).catch(() => []);
         return details;
     } catch (e) {
@@ -234,4 +252,39 @@ async function createChat(options) {
         throw e;
     }
 }
-module.exports = { inspect, createChat, choices, validate, inputParts, DEFAULT_MODEL, DEFAULT_EFFORT, CodexChat };
+async function accountAction(action, open, makeClient = () => new CodexChat()) {
+    let client, timer;
+    try {
+        client = makeClient();
+        await client.initialize();
+        if (action === 'logout') {
+            await client.request('account/logout');
+            return { success: true };
+        }
+        if (action !== 'login') throw Error('Unknown account action.');
+        const login = await client.request('account/login/start', { type: 'chatgpt' });
+        const url = new URL(login.authUrl);
+        if (url.origin !== 'https://auth.openai.com' || !login.loginId) throw Error('Unexpected Codex sign-in page.');
+        const done = new Promise(resolve => {
+            client.loginComplete = event => {
+                if (!event.loginId || event.loginId === login.loginId) resolve(event.success === true);
+            };
+            timer = setTimeout(() => resolve(false), 180000);
+        });
+        await open(url.href);
+        if (!(await done)) {
+            await client.request('account/login/cancel', { loginId: login.loginId }).catch(() => {});
+            throw Error('Codex sign-in was cancelled or timed out.');
+        }
+        return { success: true };
+    } catch (e) {
+        return {
+            success: false,
+            error: action === 'logout' ? 'Could not sign out of Codex. Refresh and try again.' : 'Codex sign-in did not finish. Try again from Home.',
+        };
+    } finally {
+        clearTimeout(timer);
+        client?.close();
+    }
+}
+module.exports = { accountAction, inspect, createChat, choices, validate, inputParts, DEFAULT_MODEL, DEFAULT_EFFORT, CodexChat };

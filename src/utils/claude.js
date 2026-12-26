@@ -172,6 +172,7 @@ function login(onUrl) {
             );
         });
     }).finally(() => {
+        modelsCache = null;
         loginInProgress = null;
     });
     return loginInProgress;
@@ -179,7 +180,9 @@ function login(onUrl) {
 
 async function logout() {
     try {
-        await runClaude(['auth', 'logout'], AUTH_TIMEOUT_MS);
+        const result = await runClaude(['auth', 'logout'], AUTH_TIMEOUT_MS);
+        if (result.code !== 0) throw Error('Claude Code could not sign out.');
+        modelsCache = null;
         return { success: true };
     } catch (error) {
         return { success: false, error: error.message };
@@ -378,6 +381,9 @@ class ClaudeChat {
             this.turn = null;
             turn.reject(new Error('Claude declined to answer this.'));
         } else if (message.type === 'result') {
+            const u = message.usage;
+            if (Number.isFinite(u?.input_tokens) && Number.isFinite(u?.output_tokens))
+                this.lastTokens = u.input_tokens + u.output_tokens + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
             this.turn = null;
             if (message.is_error) {
                 const detail = Array.isArray(message.errors) && message.errors.length ? message.errors.join('\n') : message.result || message.subtype;

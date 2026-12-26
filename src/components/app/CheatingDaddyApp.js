@@ -715,7 +715,8 @@ export class CheatingDaddyApp extends LitElement {
 
     // ── Navigation ──
 
-    navigate(view) {
+    navigate(view, sessionId = null) {
+        this._historyId = sessionId;
         this.currentView = view;
         this.requestUpdate();
     }
@@ -913,8 +914,10 @@ export class CheatingDaddyApp extends LitElement {
 
             case 'limits':
                 return html`<limits-view .onExternalLink=${url => this.handleExternalLinkClick(url)}></limits-view>`;
+            case 'usage':
+                return html`<usage-view .onOpen=${id => this.navigate('history', id)}></usage-view>`;
             case 'history':
-                return html`<history-view></history-view>`;
+                return html`<history-view .firstId=${this._historyId}></history-view>`;
 
             case 'setup':
                 return html`
@@ -977,6 +980,13 @@ export class CheatingDaddyApp extends LitElement {
                 label: 'Limits',
                 icon: html`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                     <path d="M4 19V12M10 19V5M16 19V9M22 19V3" />
+                </svg>`,
+            },
+            {
+                id: 'usage',
+                label: 'Usage',
+                icon: html`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+                    <path d="M10 3a9 9 0 1 0 11 11H10zM14 2v8h8a9 9 0 0 0-8-8z" />
                 </svg>`,
             },
             {

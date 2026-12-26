@@ -119,6 +119,7 @@ function needsReset() {
 
 // Wipe and reinitialize the config directory
 function resetConfigDir() {
+    sessionIndex.clear();
     const configDir = getConfigDir();
 
     console.log('Resetting config directory...');
@@ -215,76 +216,55 @@ function setKeybinds(keybinds) {
 // ============ HISTORY ============
 
 function getSessionPath(sessionId) {
+    if (typeof sessionId !== 'string' || !/^\d{1,16}$/.test(sessionId)) throw Error('Invalid session');
     return path.join(getHistoryDir(), `${sessionId}.json`);
 }
 
+const sessionIndex = new Map();
 function saveSession(sessionId, data) {
-    const sessionPath = getSessionPath(sessionId);
-
-    // Load existing session to preserve metadata
-    const existingSession = readJsonFile(sessionPath, null);
-
-    const sessionData = {
-        sessionId,
-        createdAt: existingSession?.createdAt || parseInt(sessionId),
-        lastUpdated: Date.now(),
-        // Profile context - set once when session starts
-        profile: data.profile || existingSession?.profile || null,
-        customPrompt: data.customPrompt || existingSession?.customPrompt || null,
-        // Conversation data
-        conversationHistory: data.conversationHistory || existingSession?.conversationHistory || [],
-        screenAnalysisHistory: data.screenAnalysisHistory || existingSession?.screenAnalysisHistory || [],
-    };
-    return writeJsonFile(sessionPath, sessionData);
+    const file = getSessionPath(sessionId);
+    sessionIndex.delete(sessionId);
+    return writeJsonFile(file, { ...data, sessionId, createdAt: Number(sessionId), lastUpdated: Date.now() });
+}
+function editSession(sessionId, patch) {
+    const session = getSession(sessionId);
+    if (!session) return false;
+    if (typeof patch?.title === 'string') session.title = patch.title.trim().slice(0, 120);
+    if (typeof patch?.pinned === 'boolean') session.pinned = patch.pinned;
+    sessionIndex.delete(sessionId);
+    return writeJsonFile(getSessionPath(sessionId), session);
 }
 
 function getSession(sessionId) {
     return readJsonFile(getSessionPath(sessionId), null);
 }
 
-function getAllSessions() {
-    const historyDir = getHistoryDir();
-
-    try {
-        if (!fs.existsSync(historyDir)) {
-            return [];
+async function getAllSessions(query = '') {
+    const { indexSession } = require('./utils/activity');
+    const files = await fs.promises.readdir(getHistoryDir());
+    const ids = files
+        .filter(f => /^\d{1,16}\.json$/.test(f))
+        .map(f => f.slice(0, -5))
+        .sort((a, b) => Number(b) - Number(a));
+    const term = typeof query === 'string' ? query.slice(0, 250).trim().toLowerCase() : '';
+    const matches = [];
+    for (const id of ids) {
+        if (!sessionIndex.has(id)) {
+            try {
+                const record = JSON.parse(await fs.promises.readFile(getSessionPath(id), 'utf8'));
+                sessionIndex.set(id, indexSession(record, id));
+            } catch {
+                continue;
+            }
         }
-
-        const files = fs
-            .readdirSync(historyDir)
-            .filter(f => f.endsWith('.json'))
-            .sort((a, b) => {
-                // Sort by timestamp descending (newest first)
-                const tsA = parseInt(a.replace('.json', ''));
-                const tsB = parseInt(b.replace('.json', ''));
-                return tsB - tsA;
-            });
-
-        return files
-            .map(file => {
-                const sessionId = file.replace('.json', '');
-                const data = readJsonFile(path.join(historyDir, file), null);
-                if (data) {
-                    return {
-                        sessionId,
-                        createdAt: data.createdAt,
-                        lastUpdated: data.lastUpdated,
-                        messageCount: data.conversationHistory?.length || 0,
-                        screenAnalysisCount: data.screenAnalysisHistory?.length || 0,
-                        profile: data.profile || null,
-                        customPrompt: data.customPrompt || null,
-                    };
-                }
-                return null;
-            })
-            .filter(Boolean);
-    } catch (error) {
-        console.error('Error reading sessions:', error.message);
-        return [];
+        const row = sessionIndex.get(id);
+        if (!term || row.search.includes(term)) matches.push(row.summary);
     }
+    return matches;
 }
 
 function deleteSession(sessionId) {
+    sessionIndex.delete(sessionId);
     const sessionPath = getSessionPath(sessionId);
     try {
         if (fs.existsSync(sessionPath)) {
@@ -298,6 +278,7 @@ function deleteSession(sessionId) {
 }
 
 function deleteAllSessions() {
+    sessionIndex.clear();
     const historyDir = getHistoryDir();
     try {
         if (fs.existsSync(historyDir)) {
@@ -340,6 +321,7 @@ module.exports = {
     setKeybinds,
 
     // History
+    editSession,
     saveSession,
     getSession,
     getAllSessions,

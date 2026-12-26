@@ -13,6 +13,7 @@
         "test": "node --test test/*.test.js",
         "smoke:opencode": "node scripts/opencode-smoke.js",
         "smoke:claude": "node scripts/claude-smoke.js",
+        "smoke:activity": "electron scripts/activity-smoke.js",
         "smoke:math": "electron scripts/math-smoke.js",
         "lint": "echo \"No linting configured\""
     },

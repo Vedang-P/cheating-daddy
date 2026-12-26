@@ -4,6 +4,7 @@ const { createChunkReader } = require('./pcm');
 const { BrowserWindow, ipcMain, systemPreferences } = require('electron');
 const { spawn } = require('child_process');
 const { saveDebugAudio } = require('../audioUtils');
+const providerCache = require('./providerCache').createProviderCache();
 const { getPreferences } = require('../storage');
 const { DEFAULT_MODEL } = require('./opencode');
 const claudeCode = require('./claude');
@@ -56,61 +57,26 @@ function initializeNewSession(profile = null, customPrompt = null) {
     currentCustomPrompt = customPrompt;
     console.log('New conversation session started:', currentSessionId, 'profile:', profile);
 
-    // Save initial session with profile context
-    if (profile) {
-        sendToRenderer('save-session-context', {
-            sessionId: currentSessionId,
-            profile: profile,
-            customPrompt: customPrompt || '',
-        });
-    }
+    usage = [];
 }
-
-function saveConversationTurn(transcription, aiResponse) {
-    if (!currentSessionId) {
-        initializeNewSession();
+let usage = [];
+function recordActivity(event, content) {
+    if (!currentSessionId) return;
+    const timestamp = Date.now();
+    usage.push({ ...event, timestamp });
+    if (content) {
+        const item = { timestamp, source: event.source, model: event.model, provider: event.provider, ...content };
+        if (content.ai_response) conversationHistory.push(item);
+        else screenAnalysisHistory.push(item);
     }
-
-    const conversationTurn = {
-        timestamp: Date.now(),
-        transcription: transcription.trim(),
-        ai_response: aiResponse.trim(),
-    };
-
-    conversationHistory.push(conversationTurn);
-    console.log('Saved conversation turn');
-
-    // Send to renderer to save in the history folder
-    sendToRenderer('save-conversation-turn', {
-        sessionId: currentSessionId,
-        turn: conversationTurn,
-        fullHistory: conversationHistory,
-    });
-}
-
-function saveScreenAnalysis(prompt, response, model) {
-    if (!currentSessionId) {
-        initializeNewSession();
-    }
-
-    const analysisEntry = {
-        timestamp: Date.now(),
-        prompt: prompt,
-        response: response.trim(),
-        model: model,
-    };
-
-    screenAnalysisHistory.push(analysisEntry);
-    console.log('Saved screen analysis from', model);
-
-    // Send to renderer to save
-    sendToRenderer('save-screen-analysis', {
-        sessionId: currentSessionId,
-        analysis: analysisEntry,
-        fullHistory: screenAnalysisHistory,
+    const saved = require('../storage').saveSession(currentSessionId, {
         profile: currentProfile,
         customPrompt: currentCustomPrompt,
+        usage,
+        conversationHistory,
+        screenAnalysisHistory,
     });
+    if (!saved) sendToRenderer('update-status', 'Could not save this answer to History.');
 }
 
 function getCurrentSessionData() {
@@ -318,6 +284,7 @@ function stopMacOSAudioCapture() {
 
 // Ends whatever session is running or starting, in either mode
 async function closeActiveSession() {
+    providerCache.clear();
     stopMacOSAudioCapture();
     currentProviderMode = null;
     getLocalAi().closeLocalSession();
@@ -368,17 +335,67 @@ function setupAssistantIpcHandlers() {
         return success;
     });
 
-    ipcMain.handle('limits:read', async (_, provider) => {
+    let accountBusy = false;
+    async function accountChange(event, provider, action, run) {
+        if (currentProviderMode || accountBusy) return { success: false, error: 'Finish the current session or account change first.' };
+        accountBusy = true;
+        try {
+            if (action === 'logout') {
+                const { dialog } = require('electron');
+                const result = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
+                    type: 'question',
+                    message: 'Sign out of ' + provider + '?',
+                    detail:
+                        'This also signs out the shared ' +
+                        provider +
+                        ' command-line login on this Mac. You can then sign in with another account. Saved sessions stay on this Mac.',
+                    buttons: ['Cancel', 'Sign out'],
+                    defaultId: 0,
+                    cancelId: 0,
+                });
+                if (result.response !== 1) return { cancelled: true };
+            }
+            return await run();
+        } finally {
+            accountBusy = false;
+            providerCache.clear();
+            require('./limits').clearSamples();
+        }
+    }
+    ipcMain.handle('codex:login', event =>
+        accountChange(event, 'Codex', 'login', () => require('./codex').accountAction('login', url => require('electron').shell.openExternal(url)))
+    );
+    ipcMain.handle('codex:logout', event => accountChange(event, 'Codex', 'logout', () => require('./codex').accountAction('logout')));
+    ipcMain.handle('limits:read', async (_, provider, force) => {
         if (!['codex', 'claude'].includes(provider)) return { error: 'Unknown provider' };
         const prefs = getPreferences();
-        const info = provider === 'codex' ? await require('./codex').inspect(true) : await claudeCode.inspectLimits();
+        const info = await providerCache.get(
+            provider + '-limits',
+            async () => {
+                const result = provider === 'codex' ? await require('./codex').inspect(true) : await claudeCode.inspectLimits();
+                return { ...result, checkedAt: Date.now() };
+            },
+            force === true
+        );
         if (info.error) return { error: info.error };
         const effort = prefs[provider + 'Effort'];
-        return { ...require('./limits').report(provider, info.models, effort, info.windows || []), effort, selected: prefs[provider + 'Model'] };
+        return {
+            checkedAt: info.checkedAt,
+            ...require('./limits').report(provider, info.models, effort, info.windows || []),
+            effort,
+            selected: prefs[provider + 'Model'],
+        };
     });
-    ipcMain.handle('codex:inspect', () => require('./codex').inspect());
+    ipcMain.handle('codex:inspect', (_, force) =>
+        providerCache.get(
+            'codex',
+            () => require('./codex').inspect(false, load => providerCache.get('codex-limits', load, force === true)),
+            force === true
+        )
+    );
     ipcMain.handle('initialize-codex', async (event, profile, customPrompt) => {
         const prefs = getPreferences();
+        if (accountBusy) return false;
         currentProviderMode = 'codex';
         const success = await getLocalAi().initializeLocalSession(
             prefs.codexModel,
@@ -394,6 +411,7 @@ function setupAssistantIpcHandlers() {
     // Answers from Claude through Claude Code and the user's subscription; speech goes through the same Whisper pipeline
     ipcMain.handle('initialize-claude', async (event, profile, customPrompt) => {
         const prefs = getPreferences();
+        if (accountBusy) return false;
         currentProviderMode = 'claude';
         const success = await getLocalAi().initializeLocalSession(
             claudeCode.cleanModel(prefs.claudeModel),
@@ -409,9 +427,11 @@ function setupAssistantIpcHandlers() {
     });
 
     // Sign-in goes through Anthropic's own page, opened by Claude Code; the app only learns whether it worked
-    ipcMain.handle('claude:status', () => claudeCode.getAuthStatus());
-    ipcMain.handle('claude:login', () => claudeCode.login(url => sendToRenderer('claude-login-url', url)));
-    ipcMain.handle('claude:logout', () => claudeCode.logout());
+    ipcMain.handle('claude:status', (_, force) => providerCache.get('claude', () => claudeCode.getAuthStatus(), force === true));
+    ipcMain.handle('claude:login', event =>
+        accountChange(event, 'Claude Code', 'login', () => claudeCode.login(url => sendToRenderer('claude-login-url', url)))
+    );
+    ipcMain.handle('claude:logout', event => accountChange(event, 'Claude Code', 'logout', () => claudeCode.logout()));
     ipcMain.handle('claude:models', () => claudeCode.listModels());
 
     // The Check setup screen: permissions and speech first, then the service that answers
@@ -563,8 +583,7 @@ function setupAssistantIpcHandlers() {
 module.exports = {
     sendToRenderer,
     initializeNewSession,
-    saveConversationTurn,
-    saveScreenAnalysis,
+    recordActivity,
     getCurrentSessionData,
     killExistingSystemAudioDump,
     startMacOSAudioCapture,

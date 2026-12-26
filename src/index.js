@@ -38,12 +38,6 @@ app.whenReady().then(async () => {
     // Initialize storage (checks version, resets if needed)
     storage.initializeStorage();
 
-    // Trigger screen recording permission prompt on macOS if not already granted
-    if (process.platform === 'darwin') {
-        const { desktopCapturer } = require('electron');
-        desktopCapturer.getSources({ types: ['screen'] }).catch(() => {});
-    }
-
     createMainWindow();
     setupWindowIpcHandlers(() => mainWindow);
     setupAssistantIpcHandlers();
@@ -168,9 +162,9 @@ function setupStorageIpcHandlers() {
     });
 
     // ============ HISTORY ============
-    ipcMain.handle('storage:get-all-sessions', async () => {
+    ipcMain.handle('storage:get-all-sessions', async (_, query) => {
         try {
-            return { success: true, data: storage.getAllSessions() };
+            return { success: true, data: await storage.getAllSessions(query) };
         } catch (error) {
             console.error('Error getting sessions:', error);
             return { success: false, error: error.message };
@@ -186,20 +180,11 @@ function setupStorageIpcHandlers() {
         }
     });
 
-    ipcMain.handle('storage:save-session', async (event, sessionId, data) => {
-        try {
-            storage.saveSession(sessionId, data);
-            return { success: true };
-        } catch (error) {
-            console.error('Error saving session:', error);
-            return { success: false, error: error.message };
-        }
-    });
+    ipcMain.handle('storage:edit-session', (_, id, patch) => ({ success: storage.editSession(id, patch) }));
 
     ipcMain.handle('storage:delete-session', async (event, sessionId) => {
         try {
-            storage.deleteSession(sessionId);
-            return { success: true };
+            return { success: storage.deleteSession(sessionId) };
         } catch (error) {
             console.error('Error deleting session:', error);
             return { success: false, error: error.message };

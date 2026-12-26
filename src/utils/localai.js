@@ -3,7 +3,7 @@ const { answerKey } = require('./autoScreenshots');
 const fs = require('fs');
 const path = require('path');
 const { getSystemPrompt } = require('./prompts');
-const { sendToRenderer, initializeNewSession, saveConversationTurn, saveScreenAnalysis } = require('./assistant');
+const { sendToRenderer, initializeNewSession, recordActivity } = require('./assistant');
 const { pickVariant } = require('./opencode');
 const { connectOpencode } = require('./opencode-service');
 const claudeCode = require('./claude');
@@ -204,7 +204,7 @@ async function transcribeSpeech(state, audioData, generation) {
 function answerHeard({ prompt, heard }) {
     sendToRenderer('update-status', 'Generating response...');
     // sendToLlama reports its own failures, so they are not relabelled as transcription errors
-    sendToLlama({ prompt, display: `Heard: “${heard}”` }).catch(() => {});
+    sendToLlama({ prompt, source: 'Speech', display: `Heard: “${heard}”` }).catch(() => {});
 }
 
 function isSourceTalking(name) {
@@ -428,7 +428,24 @@ function sendToLlama(question) {
     return runInOrder(() => answerText(question));
 }
 
-async function answerText({ prompt, display = '' }) {
+function beginActivity(source) {
+    const tracker = answerTracker;
+    const started = Date.now();
+    const chat = subscriptionChat;
+    const event = {
+        source,
+        provider: backendLabel(),
+        model: opencode?.model || chat?.model || llamaModel,
+        effort: chat?.effort || opencode?.variant || null,
+    };
+    if (chat) chat.lastTokens = null;
+    return (status, content) => {
+        if (tracker !== answerTracker) return;
+        recordActivity({ ...event, status, ms: Date.now() - started, tokens: chat?.lastTokens ?? null }, content);
+    };
+}
+async function answerText({ prompt, display = '', source = 'Typed' }) {
+    const record = beginActivity(source);
     const question = prompt.trim();
     const label = backendLabel();
     const emitter = createResponseEmitter(display);
@@ -452,9 +469,8 @@ async function answerText({ prompt, display = '' }) {
         }
 
         emitter.finish(answer);
-        if (answer.trim()) {
-            saveConversationTurn(question, answer);
-        }
+        if (answer.trim()) record('answered', { transcription: question, ai_response: answer.trim() });
+        else record('empty');
         console.log('[LocalAI] Response completed');
         sendToRenderer('update-status', 'Listening...');
     } catch (error) {
@@ -462,6 +478,7 @@ async function answerText({ prompt, display = '' }) {
         if (userEntry) removeFromHistory(userEntry);
         if (error.name === 'AbortError') return; // the session ended
 
+        record('failed');
         console.error(`[LocalAI] ${label} response error:`, error);
         sendToRenderer('update-status', `${label} error: ${error.message}`);
         // The status line is small, so the reason also goes where the answer would have appeared
@@ -887,6 +904,7 @@ async function sendLocalImage(base64Data, prompt, automatic = false) {
 }
 
 async function answerImage(base64Data, prompt, automatic) {
+    const record = beginActivity(automatic ? 'Auto screenshot' : 'Screenshot');
     const tracker = answerTracker;
     const label = backendLabel();
     const model = { opencode: opencode?.model, claude: subscriptionChat?.model, codex: subscriptionChat?.model }[llmBackend] || llamaModel;
@@ -934,6 +952,7 @@ async function answerImage(base64Data, prompt, automatic) {
             if (!key || key === 'NO_CHANGE' || key === tracker.lastAutoAnswer) {
                 if (historyEntry) removeFromHistory(historyEntry);
                 sendToRenderer('update-status', 'Listening...');
+                record('suppressed');
                 return { success: true, suppressed: true, model };
             }
             tracker.lastAutoAnswer = key;
@@ -941,9 +960,8 @@ async function answerImage(base64Data, prompt, automatic) {
         if (historyEntry && answer.trim()) localConversationHistory.push({ role: 'assistant', content: answer.trim() });
 
         emitter.finish(answer);
-        if (answer.trim()) {
-            saveScreenAnalysis(prompt, answer, model);
-        }
+        if (answer.trim()) record('answered', { prompt, response: answer.trim() });
+        else record('empty');
         sendToRenderer('update-status', 'Listening...');
         return { success: true, text: answer, model };
     } catch (error) {
@@ -952,6 +970,7 @@ async function answerImage(base64Data, prompt, automatic) {
         if (error.name === 'AbortError') {
             return { success: false, error: 'The session ended' };
         }
+        record('failed');
         console.error(`[LocalAI] ${label} image error:`, error);
         sendToRenderer('update-status', `${label} image error: ${error.message}`);
         return { success: false, error: error.message };

@@ -58,16 +58,17 @@ const storage = {
     },
 
     // Sessions (History)
-    async getAllSessions() {
-        const result = await ipcRenderer.invoke('storage:get-all-sessions');
-        return result.success ? result.data : [];
+    async getAllSessions(query) {
+        const result = await ipcRenderer.invoke('storage:get-all-sessions', query);
+        if (!result.success) throw Error('History could not be read.');
+        return result.data;
     },
     async getSession(sessionId) {
         const result = await ipcRenderer.invoke('storage:get-session', sessionId);
         return result.success ? result.data : null;
     },
-    async saveSession(sessionId, data) {
-        return ipcRenderer.invoke('storage:save-session', sessionId, data);
+    async editSession(sessionId, data) {
+        return ipcRenderer.invoke('storage:edit-session', sessionId, data);
     },
     async deleteSession(sessionId) {
         return ipcRenderer.invoke('storage:delete-session', sessionId);
@@ -138,7 +139,7 @@ async function initializeClaude(profile = 'interview', prefs) {
 
 // Claude through Claude Code: sign-in state, Anthropic's sign-in flow, and the account's models
 const claude = {
-    status: () => ipcRenderer.invoke('claude:status'),
+    status: force => ipcRenderer.invoke('claude:status', force),
     login: () => ipcRenderer.invoke('claude:login'),
     logout: () => ipcRenderer.invoke('claude:logout'),
     models: () => ipcRenderer.invoke('claude:models'),
@@ -601,43 +602,6 @@ async function sendTextMessage(text) {
     }
 }
 
-// Listen for conversation data from main process and save to storage
-ipcRenderer.on('save-conversation-turn', async (event, data) => {
-    try {
-        await storage.saveSession(data.sessionId, { conversationHistory: data.fullHistory });
-        console.log('Conversation session saved:', data.sessionId);
-    } catch (error) {
-        console.error('Error saving conversation session:', error);
-    }
-});
-
-// Listen for session context (profile info) when session starts
-ipcRenderer.on('save-session-context', async (event, data) => {
-    try {
-        await storage.saveSession(data.sessionId, {
-            profile: data.profile,
-            customPrompt: data.customPrompt,
-        });
-        console.log('Session context saved:', data.sessionId, 'profile:', data.profile);
-    } catch (error) {
-        console.error('Error saving session context:', error);
-    }
-});
-
-// Listen for screen analysis responses (from ctrl+enter)
-ipcRenderer.on('save-screen-analysis', async (event, data) => {
-    try {
-        await storage.saveSession(data.sessionId, {
-            screenAnalysisHistory: data.fullHistory,
-            profile: data.profile,
-            customPrompt: data.customPrompt,
-        });
-        console.log('Screen analysis saved:', data.sessionId);
-    } catch (error) {
-        console.error('Error saving screen analysis:', error);
-    }
-});
-
 // Listen for emergency erase command from main process
 ipcRenderer.on('clear-sensitive-data', async () => {
     console.log('Clearing all data...');
@@ -960,8 +924,10 @@ const cheatingDaddy = {
     initializeLocal,
     initializeOpencode,
     initializeClaude,
-    readLimits: provider => ipcRenderer.invoke('limits:read', provider),
-    inspectCodex: () => ipcRenderer.invoke('codex:inspect'),
+    readLimits: (provider, force) => ipcRenderer.invoke('limits:read', provider, force),
+    inspectCodex: force => ipcRenderer.invoke('codex:inspect', force),
+    codexLogin: () => ipcRenderer.invoke('codex:login'),
+    codexLogout: () => ipcRenderer.invoke('codex:logout'),
     async initializeCodex(profile, prefs) {
         const success = await ipcRenderer.invoke('initialize-codex', profile, prefs.customPrompt || '');
         cheatingDaddy.setStatus(success ? 'Codex Live' : 'error');

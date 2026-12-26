@@ -735,6 +735,10 @@ export class MainView extends LitElement {
             cursor: pointer;
         }
 
+        .provider-status span {
+            overflow-wrap: anywhere;
+            min-width: 0;
+        }
         .provider-status {
             display: flex;
             align-items: flex-start;
@@ -803,6 +807,8 @@ export class MainView extends LitElement {
         _claudeModels: { state: true },
         _claudeModel: { state: true },
         _claudeEffort: { state: true },
+        _codexBusy: { state: true },
+        _accountError: { state: true },
         _codexInfo: { state: true },
         _codexModel: { state: true },
         _codexEffort: { state: true },
@@ -916,13 +922,13 @@ export class MainView extends LitElement {
 
     async _loadClaude() {
         await this._checkClaude();
-        this._loadClaudeModels();
+        if (this._claudeAuth.state === 'signedIn') this._loadClaudeModels();
     }
 
-    async _checkClaude() {
+    async _checkClaude(force = false) {
         this._claudeAuth = { state: 'checking' };
         try {
-            const status = await cheatingDaddy.claude.status();
+            const status = await cheatingDaddy.claude.status(force);
             if (status.loggedIn) {
                 this._claudeAuth = { state: 'signedIn', email: status.email, plan: status.subscriptionType, method: status.authMethod };
             } else if (status.available === false) {
@@ -974,7 +980,13 @@ export class MainView extends LitElement {
     }
 
     async _signOutClaude() {
-        await cheatingDaddy.claude.logout();
+        const result = await cheatingDaddy.claude.logout();
+        if (result.cancelled) return;
+        if (!result.success) {
+            this._claudeAuth = { state: 'error', message: result.error };
+            return;
+        }
+        this._claudeModels = null;
         await this._checkClaude();
     }
 
@@ -1429,10 +1441,26 @@ export class MainView extends LitElement {
 
     // ── Claude mode ──
 
-    async _loadCodex() {
-        this._codexInfo = null;
+    async _changeCodex(signIn) {
+        if (this._codexBusy) return;
+        this._codexBusy = true;
+        this._accountError = '';
         try {
-            this._codexInfo = await cheatingDaddy.inspectCodex();
+            const result = await (signIn ? cheatingDaddy.codexLogin() : cheatingDaddy.codexLogout());
+            if (!result.cancelled) {
+                if (!result.success) this._accountError = result.error;
+                await this._loadCodex(true);
+            }
+        } catch {
+            this._accountError = 'Account change failed. Try refreshing.';
+        } finally {
+            this._codexBusy = false;
+        }
+    }
+    async _loadCodex(force = false) {
+        if (!force) this._codexInfo = null;
+        try {
+            this._codexInfo = await cheatingDaddy.inspectCodex(force);
         } catch (e) {
             this._codexInfo = { error: e.message, models: [] };
         }
@@ -1456,8 +1484,25 @@ export class MainView extends LitElement {
         return html` <div class="form-group">
                 <label class="form-label">Codex workspace</label>
                 <div class="provider-status">
-                    ${info ? info.error || info.workspace : 'Checking Codex sign-in…'}
-                    ${info ? html`<button @click=${() => this._loadCodex()}>Refresh</button>` : ''}
+                    <span
+                        >${this._codexBusy ? 'Waiting for Codex…' : info ? (info.error ? (info.error.includes('codex login') ? 'Sign in with ChatGPT to use Codex.' : info.error) : [info.workspace, info.email].filter(Boolean).join(' · ')) : 'Checking Codex sign-in…'}</span
+                    >
+                    ${
+                        info && !this._codexBusy
+                            ? html`<button @click=${() => this._changeCodex(Boolean(info.error))}>
+                                      ${info.error ? 'Sign in with ChatGPT' : 'Sign out'}
+                                  </button>
+                                  <button
+                                      @click=${() => {
+                                          this._accountError = '';
+                                          this._loadCodex(true);
+                                      }}
+                                  >
+                                      Refresh
+                                  </button>`
+                            : ''
+                    }
+                    ${this._accountError ? html`<span role="alert">${this._accountError}</span>` : ''}
                 </div>
             </div>
             ${
@@ -1489,7 +1534,7 @@ export class MainView extends LitElement {
             <div class="config-note">
                 Questions, transcripts and screenshots you send use your active Codex workspace and count toward its usage limits.
             </div>
-            ${valid ? this._renderStartButton() : ''} ${this._renderDivider()} ${this._renderModeLinks()}`;
+            ${valid && !this._codexBusy ? this._renderStartButton() : ''} ${this._renderDivider()} ${this._renderModeLinks()}`;
     }
 
     _renderClaudeAccount() {
@@ -1524,7 +1569,7 @@ export class MainView extends LitElement {
             return html`
                 <div class="provider-status error">
                     <span>${auth.message}</span>
-                    <button @click=${() => this._checkClaude()}>Check again</button>
+                    <button @click=${() => this._checkClaude(true)}>Check again</button>
                 </div>
             `;
         }

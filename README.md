@@ -81,7 +81,7 @@ Based on [sohzm/cheating-daddy](https://github.com/sohzm/cheating-daddy). Licens
 
 ### Codex on Mac
 
-Choose **Use Codex** on Home. The app starts a local Codex app server over standard input and output and uses the active ChatGPT workspace. It rejects API-key accounts. To change workspaces, switch the account in Codex and click **Refresh** before starting a new session. If signed out, run `codex login` in Terminal.
+Choose **Use Codex** on Home. The app starts a local Codex app server over standard input and output and uses the active ChatGPT workspace. It rejects API-key accounts. To switch accounts on the Codex or Claude Home screen, select **Sign out**, confirm the shared CLI sign-out and sign in with the other account in your browser. The provider owns the login. Signing out does not erase local history. Home and Limits reuse provider metadata in memory for up to a minute. Refresh bypasses the cache and a live session checks its own login.
 
 GPT-6.1 Terra with Medium effort is the initial Codex choice. The menus use the workspace's live list of image-capable models and supported effort levels. Sessions use ephemeral threads. The app's existing local History still applies. Questions, configured prompt and résumé context, transcripts and submitted screenshots go to the active workspace and count toward its usage limits.
 
@@ -90,3 +90,11 @@ GPT-6.1 Terra with Medium effort is the initial Codex choice. The menus use the 
 Open **Limits** in the sidebar. Codex and Claude read account windows on demand. The desktop app uses the Codex app server and Claude SDK's experimental usage call. Missing windows stay unknown. The app samples usage in the background during subscription calls, at most once every 30 seconds after a successful reading, and keeps aggregates in memory until quit. Only samples from the same model, effort and reset window with at least three replies and a two percentage point change qualify. Estimated requests equal remaining percentage divided by observed percentage per reply. Where multiple windows qualify, the lowest estimate wins. Shared account activity, reset timing, screenshots and changing context can distort the result.
 
 The OpenCode comparison uses the [official Go table](https://opencode.ai/console/go) from December 26, 2026. It includes 32 models with numeric request estimates, including models that may be unavailable for images or in your region. These are alternative uses of the same plan, not separate balances. [OpenCode explains the assumptions](https://opencode.ai/docs/console/go/). The app converts requests to time at your selected pace. The initial 5-second scenario assumes every automatic screenshot check sends a request. Duplicate frames can be skipped, while speech can add requests. The calculator does not change capture settings.
+
+### Usage and History
+
+Usage groups app requests by provider, model, input, outcome, profile and date. A request counts once when it completes, fails or returns a suppressed answer. Skipped screenshots, cancelled requests, provider retries and connection checks are excluded. Token counts are provider-reported when available. They are not a bill or a quota balance. The mean response time measures answered requests from dispatch to completion. Earlier sessions contribute one entry per saved reply with unknown details left unrecorded.
+
+History searches questions, answers, model names, titles and profiles. Pin or rename sessions, search a timeline and copy individual answers or the entire session. On Mac, usage metadata is stored alongside replies under `~/Library/Application Support/cheating-daddy-config/history/`. There is no separate analytics service. Deleting a session also removes its usage records. Local history is shared across sign-ins on this Mac user account.
+
+Run `npm run smoke:activity` for an offline Electron check using temporary session data.

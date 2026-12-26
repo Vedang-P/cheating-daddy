@@ -85,4 +85,4 @@ function minutes(requests, seconds) {
     if (!Number.isFinite(requests) || requests < 0 || !Number.isFinite(seconds) || seconds <= 0) return null;
     return Math.floor((requests * seconds) / 60);
 }
-module.exports = { codexWindows, claudeWindows, estimate, tracker, report, minutes };
+module.exports = { clearSamples: () => samples.clear(), codexWindows, claudeWindows, estimate, tracker, report, minutes };

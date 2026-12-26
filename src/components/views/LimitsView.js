@@ -159,21 +159,21 @@ class LimitsView extends LitElement {
         clearTimeout(this.timer);
         super.disconnectedCallback();
     }
-    async load(provider) {
+    async load(provider, force = false) {
         clearTimeout(this.timer);
         const id = ++this.generation;
         this.provider = provider;
-        this.data = null;
+        if (!force) this.data = null;
         this.search = '';
         if (!['claude', 'codex'].includes(provider)) return;
         try {
-            const result = await cheatingDaddy.readLimits(provider);
+            const result = await cheatingDaddy.readLimits(provider, force);
             if (id !== this.generation) return;
             this.data = result;
-            this.stamp = new Date();
+            this.stamp = new Date(result.checkedAt || Date.now());
             const ends = result.windows?.map(w => w.end).filter(Boolean) || [];
             if (ends.length)
-                this.timer = setTimeout(() => this.load(provider), Math.min(2147483647, Math.max(5000, Math.min(...ends) - Date.now() + 1000)));
+                this.timer = setTimeout(() => this.load(provider, true), Math.min(2147483647, Math.max(5000, Math.min(...ends) - Date.now() + 1000)));
         } catch {
             if (id === this.generation) this.data = { error: 'Could not check usage. Try refreshing.' };
         }
@@ -286,7 +286,7 @@ class LimitsView extends LitElement {
             <div class="unified-wrap">
                 <div class="row">
                     <div class="page-title">Limits</div>
-                    ${['codex', 'claude'].includes(this.provider) ? html`<button ?disabled=${!this.data} @click=${() => this.load(this.provider)}>↻ Refresh</button>` : ''}
+                    ${['codex', 'claude'].includes(this.provider) ? html`<button ?disabled=${!this.data} @click=${() => this.load(this.provider, true)}>↻ Refresh</button>` : ''}
                 </div>
                 <nav>
                     ${Object.entries(providers).map(([id, name]) => html`<button aria-pressed=${id === this.provider} @click=${() => this.load(id)}>${name}</button>`)}
