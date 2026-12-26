@@ -43,7 +43,8 @@ module.exports = {
         // and Microphone permissions after a rebuild. Otherwise the app is signed ad hoc and macOS asks again after each
         // rebuild. MAC_SIGN_IDENTITY names another certificate, or "-" for ad hoc.
         // Nested programs that are already signed, such as the bundled Claude Code, keep their own signatures.
-        postPackage: async (forgeConfig, { platform, outputPaths }) => {
+        postPackage: async (forgeConfig, { platform, arch, outputPaths }) => {
+            if (platform === 'win32' && arch === 'x64') return require('./scripts/windows-whisper')(outputPaths);
             if (platform !== 'darwin') return;
             const { execFileSync } = require('child_process');
             const path = require('path');

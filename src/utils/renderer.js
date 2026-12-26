@@ -147,7 +147,13 @@ const claude = {
 
 // The Check setup screen
 const setup = {
-    check: part => ipcRenderer.invoke('setup:check', part),
+    async check(part, signal) {
+        const rows = await ipcRenderer.invoke('setup:check', part);
+        if (process.platform !== 'win32' || part !== 'basics' || !rows.some(row => row.id === 'screen')) return rows;
+        const { audioMode } = await storage.getPreferences();
+        const checks = await require('./utils/windows-check').checkWindowsCapture({ audioMode, signal });
+        return rows.map(row => (checks[row.id] ? { ...row, ...checks[row.id] } : row));
+    },
     askMicrophone: () => ipcRenderer.invoke('setup:ask-microphone'),
     openSettings: pane => ipcRenderer.invoke('setup:open-settings', pane),
 };

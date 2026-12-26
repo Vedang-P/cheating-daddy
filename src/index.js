@@ -10,16 +10,44 @@ const storage = require('./storage');
 
 let mainWindow = null;
 let isQuitting = false;
+let tray = null;
+function restoreWindow() {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+}
+
+function installWindowsTray(win) {
+    const { Tray, Menu, nativeImage } = require('electron');
+    const icon = nativeImage.createFromPath(require('node:path').join(__dirname, 'assets', 'logo.png'));
+    if (icon.isEmpty()) throw Error('Tray icon missing');
+    tray = new Tray(icon.resize({ width: 32, height: 32 }));
+    tray.setToolTip('Cheating Daddy');
+    tray.setContextMenu(
+        Menu.buildFromTemplate([
+            { label: 'Show Cheating Daddy', click: restoreWindow },
+            { type: 'separator' },
+            { label: 'Quit Cheating Daddy', click: () => app.quit() },
+        ])
+    );
+    tray.on('click', restoreWindow);
+    tray.on('double-click', restoreWindow);
+    win.on('minimize', event => {
+        if (isQuitting || !tray || tray.isDestroyed()) return;
+        event.preventDefault();
+        win.hide();
+    });
+    app.once('will-quit', () => {
+        tray?.destroy();
+        tray = null;
+    });
+}
 
 // A second desktop launch restores the same session instead of competing for its files and shortcuts.
 if (process.platform === 'win32') {
     if (!app.requestSingleInstanceLock()) process.exit(0);
-    app.on('second-instance', () => {
-        if (!mainWindow || mainWindow.isDestroyed()) return;
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
-    });
+    app.on('second-instance', restoreWindow);
 }
 
 function endSession() {
@@ -53,6 +81,14 @@ app.whenReady().then(async () => {
     storage.initializeStorage();
 
     createMainWindow();
+    if (process.platform === 'win32') {
+        try {
+            installWindowsTray(mainWindow);
+        } catch (error) {
+            console.warn('Tray unavailable', error.message);
+            mainWindow.setSkipTaskbar(false);
+        }
+    }
     setupWindowIpcHandlers(() => mainWindow);
     setupAssistantIpcHandlers();
     setupStorageIpcHandlers();

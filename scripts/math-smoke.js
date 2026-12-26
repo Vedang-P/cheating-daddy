@@ -54,6 +54,8 @@ app.whenReady()
  const box=view.shadowRoot.querySelector('#responseContainer');
  return {inline:box.querySelectorAll('.answer-inline .katex').length,display:box.querySelectorAll('.katex-display').length,code:box.querySelector('code')?.textContent,unsafe:!!box.querySelector('script,iframe,[onclick],[href^="javascript:"]'),text:box.innerText.slice(0,95)};
  })()`);
+        assert.equal((await show('6.')).text.trim(), '6.');
+        assert.equal((await show('83.')).text.trim(), '83.');
         const q = await show(sample);
         console.log(q);
         await run('document.fonts.ready.then(()=>true)');

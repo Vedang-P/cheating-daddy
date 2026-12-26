@@ -207,6 +207,11 @@ function sanitizeAnswerHtml(html, container) {
 }
 
 export function renderAnswer(content, container) {
+    // Markdown treats a number followed by punctuation as an empty ordered list.
+    if (/^\s*\d+[.)]\s*$/.test(content)) {
+        container.textContent = content.trim();
+        return;
+    }
     let rendered;
     if (typeof window !== 'undefined' && window.marked) {
         try {

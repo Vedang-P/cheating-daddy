@@ -625,7 +625,15 @@ async function startWhisperServer(executablePath, modelPath) {
     whisperBaseUrl = `http://127.0.0.1:${port}`;
     whisperProcess = startNativeServer({
         executablePath,
-        arguments: ['-m', modelPath, '--host', '127.0.0.1', '--port', String(port)],
+        arguments: [
+            '-m',
+            modelPath,
+            '--host',
+            '127.0.0.1',
+            '--port',
+            String(port),
+            ...(process.platform === 'win32' ? ['-t', String(Math.min(8, Math.ceil(require('node:os').availableParallelism() / 2)))] : []),
+        ],
         name: 'Whisper',
     });
 

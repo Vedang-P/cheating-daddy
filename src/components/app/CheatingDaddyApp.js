@@ -1221,7 +1221,7 @@ export class CheatingDaddyApp extends LitElement {
             <div class="app-shell ${this._maximized ? 'maximized' : ''}">
                 <div class="top-drag-bar ${isLive ? 'hidden' : ''}">
                     <div class="drag-region">Cheating Daddy</div>
-                    <button class="window-action" @click=${this._handleMinimize} title="Minimize" aria-label="Minimize">
+                    <button class="window-action" @click=${this._handleMinimize} title="Minimize to tray" aria-label="Minimize to tray">
                         <svg width="12" height="12" viewBox="0 0 12 12"><path d="M1 6.5h10" stroke="currentColor" /></svg>
                     </button>
                     <button

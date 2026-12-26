@@ -156,7 +156,15 @@ async function installVerifiedFile({ url, destinationPath, sha256, executable, o
     return destinationPath;
 }
 
+function bundledWhisper() {
+    if (process.platform !== 'win32' || !process.resourcesPath) return null;
+    const exe = path.join(process.resourcesPath, 'whisper-win', 'whisper-server.exe');
+    return fs.existsSync(exe) ? exe : null;
+}
+
 async function ensureNativeBinary(type, onProgress, signal) {
+    const bundled = type === 'whisper' && bundledWhisper();
+    if (bundled) return bundled;
     const release = getPlatformReleases()[type];
     const destinationPath = path.join(getBinariesDirectory(), release.filename);
 
@@ -185,7 +193,7 @@ function isWhisperDownloaded(modelName) {
     const model = WHISPER_MODELS[normalizeWhisperModel(modelName)];
     if (!model) return false;
     try {
-        const binary = path.join(getBinariesDirectory(), getPlatformReleases().whisper.filename);
+        const binary = bundledWhisper() || path.join(getBinariesDirectory(), getPlatformReleases().whisper.filename);
         return fs.existsSync(binary) && fs.existsSync(path.join(getModelsDirectory(), 'whisper', model.filename));
     } catch {
         return false; // no Whisper build for this computer

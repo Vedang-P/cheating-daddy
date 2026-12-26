@@ -171,15 +171,20 @@ export class SetupView extends LitElement {
         this._run();
     }
 
+    disconnectedCallback() {
+        this._probe?.abort();
+        super.disconnectedCallback();
+    }
     async _run() {
         if (this._running) return;
         this._running = true;
+        this._probe = new AbortController();
         this._basics = null;
         this._answers = null;
         const failed = error => [{ id: 'failed', title: 'Check failed', status: 'error', detail: error?.message || String(error) }];
         // Permissions and speech come back at once; the answering service can take a few seconds
         await Promise.all([
-            cheatingDaddy.setup.check('basics').then(
+            cheatingDaddy.setup.check('basics', this._probe.signal).then(
                 rows => (this._basics = rows),
                 error => (this._basics = failed(error))
             ),
@@ -256,8 +261,8 @@ export class SetupView extends LitElement {
                 <div class="header">
                     <div class="page-title">Check setup</div>
                     <div class="page-subtitle">
-                        Check the selected provider and local speech model. Windows capture starts with a session. Only OpenCode sends a test question
-                        when selected.
+                        Windows briefly tests screen capture and the selected audio inputs locally. No test recording is saved. OpenCode sends one
+                        test question if selected.
                     </div>
                 </div>
 
