@@ -93,6 +93,9 @@ function createWindow(sendToRenderer, endSession) {
         hasShadow: false,
         alwaysOnTop: process.platform === 'win32',
         webPreferences: {
+            // The Mac UI loads local files. Login belongs to the provider CLIs and History lives in storage.js.
+            // A non-persistent partition avoids opening the default encrypted browser cookie database.
+            ...(process.platform === 'darwin' ? { partition: 'local-ui' } : {}),
             nodeIntegration: true,
             contextIsolation: false, // TODO: change to true
             backgroundThrottling: false,
@@ -103,8 +106,8 @@ function createWindow(sendToRenderer, endSession) {
         backgroundColor: '#00000000',
     });
 
-    const { session, desktopCapturer } = require('electron');
-    session.defaultSession.setDisplayMediaRequestHandler(
+    const { desktopCapturer } = require('electron');
+    mainWindow.webContents.session.setDisplayMediaRequestHandler(
         (request, callback) => {
             // The callback must run even when capture is refused, otherwise getDisplayMedia never settles.
             // Passing null rejects the request.

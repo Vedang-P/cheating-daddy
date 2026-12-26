@@ -8,7 +8,29 @@ let cursor = { x: 200, y: 300 };
 const shortcuts = new Map();
 const ipcHandlers = new Map();
 const fakeElectron = {
-    BrowserWindow: class {},
+    BrowserWindow: class {
+        constructor(options) {
+            this.options = options;
+            this.webContents = {
+                session: {
+                    setDisplayMediaRequestHandler: handler => {
+                        this.handleCapture = handler;
+                    },
+                },
+                setWindowOpenHandler() {},
+                on() {},
+                once() {},
+            };
+        }
+        setContentProtection() {}
+        setAlwaysOnTop() {}
+        setVisibleOnAllWorkspaces() {}
+        setHiddenInMissionControl() {}
+        setSkipTaskbar() {}
+        on() {}
+        loadFile() {}
+    },
+    desktopCapturer: { getSources: async () => [{ id: 'test-display' }] },
     globalShortcut: {
         register: (accelerator, handler) => (shortcuts.set(accelerator, handler), true),
         unregister: accelerator => shortcuts.delete(accelerator),
@@ -88,4 +110,15 @@ test('click-through only works during a session, and Home always takes clicks ag
     );
     assert.equal(shortcuts.has(toggle), true);
     viewChanged('main');
+});
+
+test('Mac windows use a memory-only partition and display capture uses the window session', async () => {
+    const win = require(windowModule).createWindow();
+    const partition = win.options.webPreferences.partition;
+    if (process.platform === 'darwin') {
+        assert.ok(partition && !partition.startsWith('persist:'));
+    } else assert.equal(partition, undefined);
+    const capture = await new Promise(resolve => win.handleCapture({}, resolve));
+    assert.equal(capture.video.id, 'test-display');
+    assert.equal(capture.audio, 'loopback');
 });

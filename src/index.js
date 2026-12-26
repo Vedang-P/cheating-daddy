@@ -17,6 +17,9 @@ function endSession() {
 
 function createMainWindow() {
     mainWindow = createWindow(sendToRenderer, endSession);
+    mainWindow.webContents.once('did-finish-load', () => {
+        console.log('[Startup] Window loaded after', Math.round(process.uptime() * 1000), 'ms');
+    });
     mainWindow.on('closed', () => {
         mainWindow = null;
         // On macOS the app keeps running without a window, so the live session must end with it

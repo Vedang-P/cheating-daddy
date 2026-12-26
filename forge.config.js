@@ -1,5 +1,5 @@
 const { FusesPlugin } = require('@electron-forge/plugin-fuses');
-const { FuseV1Options, FuseVersion } = require('@electron/fuses');
+const { flipFuses, FuseV1Options, FuseVersion } = require('@electron/fuses');
 
 module.exports = {
     packagerConfig: {
@@ -65,6 +65,12 @@ module.exports = {
 
             for (const outputPath of outputPaths) {
                 const app = path.join(outputPath, 'Cheating Daddy.app');
+                // Electron 30 fetches the cookie key on network service startup even with a memory-only UI.
+                // Scope this to the Mac target. The window uses no disk cookies (see src/utils/window.js).
+                await flipFuses(app, {
+                    version: FuseVersion.V1,
+                    [FuseV1Options.EnableCookieEncryption]: false,
+                });
                 if (haveIdentity) {
                     try {
                         sign(app, identity);

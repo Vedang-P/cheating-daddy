@@ -35,6 +35,12 @@ Run `npx electron scripts/auto-screen-smoke.js` on a configured Mac to test gene
 - For **OpenCode**: OpenCode installed (`brew install sst/tap/opencode`) and signed in once with `opencode auth login`. With the OpenCode app installed, Cheating Daddy answers through its background service, on your OpenCode account, so free models work here whenever they work in the OpenCode app. Free models have a usage limit per account; when it is used up, the error says when it resets. Go models need an OpenCode Go subscription.
 - For **Claude**: a Claude subscription. Click **Sign in with Claude** in the app: Claude Code (bundled with the app) opens Anthropic's own sign-in page and keeps the login itself. Answers count toward your plan's usage limits. Anthropic's [terms](https://code.claude.com/docs/en/legal-and-compliance) allow signing in to the unmodified Claude Code with your own subscription, but not offering that login to other people, so keep builds with this mode for your own use.
 
+## Mac startup and Keychain
+
+The local interface uses an in-memory Electron session on macOS. There is no persistent browser login. Settings and History use local files, and the provider clients manage their own credentials. Electron 30 requests its browser cookie key as soon as the network service starts, even for memory-only windows. The Mac packaging hook turns off the unused cookie encryption fuse before signing so this startup step no longer needs Keychain. It leaves existing Keychain items and their permissions alone.
+
+Keep all Mac browser windows in memory. Before adding any persistent browser session, restore the cookie encryption fuse and plan for Keychain access. This change does not affect provider authentication, signing prompts or macOS capture permissions.
+
 ## Build, test and install
 
 ```bash
