@@ -960,6 +960,7 @@ const cheatingDaddy = {
     initializeLocal,
     initializeOpencode,
     initializeClaude,
+    readLimits: provider => ipcRenderer.invoke('limits:read', provider),
     inspectCodex: () => ipcRenderer.invoke('codex:inspect'),
     async initializeCodex(profile, prefs) {
         const success = await ipcRenderer.invoke('initialize-codex', profile, prefs.customPrompt || '');

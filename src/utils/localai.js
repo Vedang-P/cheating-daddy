@@ -376,12 +376,15 @@ async function askOpencode(input, emitter) {
 
 // The subscription provider keeps the conversation, so only the new question goes to it.
 // content: Anthropic content blocks; summary: the question as text, kept in case Claude Code restarts.
-function askSubscription(content, summary, emitter) {
-    return subscriptionChat.ask(content, summary, {
+async function askSubscription(content, summary, emitter) {
+    const chat = subscriptionChat;
+    const answer = await chat.ask(content, summary, {
         onText: emitter.push,
         onThinking: () => sendToRenderer('update-status', 'Thinking...'),
         onStatus: status => sendToRenderer('update-status', status),
     });
+    chat.observe?.(true);
+    return answer;
 }
 
 // Answers run one at a time: two streams would overwrite each other on screen

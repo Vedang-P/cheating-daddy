@@ -368,6 +368,14 @@ function setupAssistantIpcHandlers() {
         return success;
     });
 
+    ipcMain.handle('limits:read', async (_, provider) => {
+        if (!['codex', 'claude'].includes(provider)) return { error: 'Unknown provider' };
+        const prefs = getPreferences();
+        const info = provider === 'codex' ? await require('./codex').inspect(true) : await claudeCode.inspectLimits();
+        if (info.error) return { error: info.error };
+        const effort = prefs[provider + 'Effort'];
+        return { ...require('./limits').report(provider, info.models, effort, info.windows || []), effort, selected: prefs[provider + 'Model'] };
+    });
     ipcMain.handle('codex:inspect', () => require('./codex').inspect());
     ipcMain.handle('initialize-codex', async (event, profile, customPrompt) => {
         const prefs = getPreferences();

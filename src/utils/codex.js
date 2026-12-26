@@ -89,7 +89,13 @@ class CodexChat {
         if (this.closed) return Promise.reject(Error('Codex session closed. Start another session.'));
         const id = ++this.id;
         return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => this.close(Error('Codex timed out during ' + method)), 30000);
+            const timer = setTimeout(() => {
+                const error = Error('Codex timed out during ' + method);
+                if (method === 'account/rateLimits/read') {
+                    this.pending.delete(id);
+                    reject(error);
+                } else this.close(error);
+            }, 30000);
             this.pending.set(id, { resolve, reject, timer });
             this.send({ id, method, params });
         });
@@ -200,21 +206,28 @@ class CodexChat {
         if (this.child.exitCode === null) this.child.kill();
     }
 }
-async function inspect() {
+async function inspect(withLimits = false) {
     let chat;
     try {
         chat = new CodexChat();
-        return await chat.load();
+        const details = await chat.load();
+        if (withLimits) details.windows = await readWindows(chat).catch(() => []);
+        return details;
     } catch (e) {
         return { error: e.message, models: [] };
     } finally {
         chat?.close();
     }
 }
+async function readWindows(chat) {
+    return require('./limits').codexWindows(await chat.request('account/rateLimits/read', {}));
+}
 async function createChat(options) {
     const chat = new CodexChat();
     try {
         await chat.start(options);
+        chat.observe = require('./limits').tracker('codex', chat.model, chat.effort, () => readWindows(chat));
+        chat.observe();
         return chat;
     } catch (e) {
         chat.close();

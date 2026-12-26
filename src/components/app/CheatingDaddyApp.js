@@ -2,6 +2,7 @@ import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
 import { MainView } from '../views/MainView.js';
 import { CustomizeView } from '../views/CustomizeView.js';
 import { HelpView } from '../views/HelpView.js';
+import '../views/LimitsView.js';
 import { HistoryView } from '../views/HistoryView.js';
 import { AssistantView } from '../views/AssistantView.js';
 import { OnboardingView } from '../views/OnboardingView.js';
@@ -146,6 +147,8 @@ export class CheatingDaddyApp extends LitElement {
         }
 
         .sidebar-nav {
+            min-height: 0;
+            overflow-y: auto;
             flex: 1;
             display: flex;
             flex-direction: column;
@@ -908,6 +911,8 @@ export class CheatingDaddyApp extends LitElement {
             case 'help':
                 return html`<help-view .onExternalLinkClick=${url => this.handleExternalLinkClick(url)}></help-view>`;
 
+            case 'limits':
+                return html`<limits-view .onExternalLink=${url => this.handleExternalLinkClick(url)}></limits-view>`;
             case 'history':
                 return html`<history-view></history-view>`;
 
@@ -965,6 +970,13 @@ export class CheatingDaddyApp extends LitElement {
                         stroke-width="2"
                         d="M13 3v7h6l-8 11v-7H5z"
                     />
+                </svg>`,
+            },
+            {
+                id: 'limits',
+                label: 'Limits',
+                icon: html`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                    <path d="M4 19V12M10 19V5M16 19V9M22 19V3" />
                 </svg>`,
             },
             {

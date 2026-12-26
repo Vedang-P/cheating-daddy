@@ -325,6 +325,8 @@ class ClaudeChat {
             this.close();
             throw new Error(NOT_SIGNED_IN);
         }
+        this.observe = require('./limits').tracker('claude', this.model, this.effort, () => readWindows(activeQuery));
+        this.observe();
     }
 
     async pump(activeQuery, stderrLines) {
@@ -556,7 +558,17 @@ function listModels(force = false) {
     return modelsPromise;
 }
 
-async function probeModels() {
+async function readWindows(query) {
+    const usage = await query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+    return require('./limits').claudeWindows(usage);
+}
+async function inspectLimits() {
+    const auth = await getAuthStatus();
+    if (!auth.loggedIn) return { error: 'Sign in to Claude on Home to check your limits.', models: [] };
+    const result = await probeModels(true);
+    return Array.isArray(result) ? { models: result, windows: [] } : result;
+}
+async function probeModels(withLimits = false) {
     const executable = resolveClaudeExecutable();
     if (!executable) return FALLBACK_MODELS;
 
@@ -573,6 +585,16 @@ async function probeModels() {
         ]);
         const models = toModelChoices(init.models);
         if (models.length) modelsCache = withDefaultModel(models);
+        if (withLimits) {
+            clearTimeout(timer);
+            const windows = await Promise.race([
+                readWindows(probe).catch(() => []),
+                new Promise(resolve => {
+                    timer = setTimeout(() => resolve([]), 12000);
+                }),
+            ]);
+            return { models, windows };
+        }
         return modelsCache || FALLBACK_MODELS;
     } catch (error) {
         console.error('[Claude] Could not list models:', error.message);
@@ -598,6 +620,7 @@ module.exports = {
     cleanEffort,
     cleanModel,
     createChat,
+    inspectLimits,
     getAuthStatus,
     listModels,
     login,
